@@ -107,6 +107,11 @@ run "default_ha_topology" {
   }
 
   assert {
+    condition     = contains(keys(yamldecode(local.chart_values)), "rke2-coredns")
+    error_message = "Default clusters must load the Farm CoreDNS configuration."
+  }
+
+  assert {
     condition     = length(hcloud_server.node) == 3 && length(hcloud_primary_ip.dev_api) == 0
     error_message = "The default topology must create exactly three server nodes."
   }
@@ -293,6 +298,28 @@ run "dev_workers_without_load_balancer" {
         windows_node_command          = ""
       }]
     }
+  }
+
+  assert {
+    condition = (
+      one([for plugin in yamldecode(local.chart_values).rke2-coredns.servers[0].plugins : plugin.parameters if plugin.name == "import"]) == "/etc/coredns/farm/*.rules" &&
+      yamldecode(local.chart_values).rke2-coredns.extraVolumes[0].configMap.optional &&
+      yamldecode(local.chart_values).rke2-coredns.extraVolumes[0].configMap.name == "vtafarm-internal-dns" &&
+      yamldecode(local.chart_values).rke2-coredns.extraVolumeMounts[0].mountPath == "/etc/coredns/farm"
+    )
+    error_message = "CoreDNS must import the optional Farm rules from the mounted ConfigMap."
+  }
+
+  assert {
+    condition = one([
+      for manifest in split("\n---\n", local.additional_manifest) : yamldecode(manifest)
+      if yamldecode(manifest).kind == "ConfigMap" && yamldecode(manifest).metadata.name == "vtafarm-internal-dns"
+      ]) == {
+      apiVersion = "v1"
+      kind       = "ConfigMap"
+      metadata   = { name = "vtafarm-internal-dns", namespace = "kube-system" }
+    }
+    error_message = "Stack 03 must provision the rules ConfigMap without managing its API-generated data."
   }
 
   assert {

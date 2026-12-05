@@ -335,6 +335,10 @@ make init-rke2  CLUSTER=rke2-vtafarm-production
 make apply-rke2 CLUSTER=rke2-vtafarm-production
 ```
 
+Stack 03 configures CoreDNS to read `kube-system/vtafarm-internal-dns`.
+The Farm API populates it with mediator and VTC routes when it starts. For
+clusters provisioned before this feature, apply the updated stack once.
+
 Wait until the cluster is **Active** in Rancher, under Cluster Management. The first apply
 stores an empty, unusable `kube_config`, because Rancher is still creating the cluster while
 OpenTofu finishes. Refresh the state once the cluster is Active:
