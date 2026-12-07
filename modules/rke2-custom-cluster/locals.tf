@@ -214,6 +214,7 @@ locals {
       local.hcloud_secret_manifest,
       local.hcloud_ccm_manifest,
       local.hcloud_csi_manifest,
+      file("${path.module}/templates/farm-internal-dns.yaml"),
     ],
     var.config.cni == "canal" ? [local.canal_manifest] : [],
   ))
@@ -227,6 +228,7 @@ locals {
   # Dev keeps the Service internal so the CCM cannot provision a cloud load
   # balancer, and publishes the DaemonSet directly through host ports instead.
   chart_values = yamlencode({
+    rke2-coredns = yamldecode(file("${path.module}/templates/farm-coredns-values.yaml"))
     rke2-traefik = merge({
       ingressClass = {
         isDefaultClass = true

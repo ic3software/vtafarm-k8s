@@ -1,0 +1,41 @@
+# RKE2's servers list is replaced as a unit. Preserve the bundled default
+# plugins and add the optional Farm import in the same root server block.
+servers:
+  - zones:
+      - zone: .
+        use_tcp: true
+    port: 53
+    plugins:
+      - name: errors
+      - name: health
+        configBlock: lameduck 10s
+      - name: ready
+      - name: import
+        parameters: /etc/coredns/farm/*.rules
+      - name: kubernetes
+        parameters: in-addr.arpa ip6.arpa
+        configBlock: |-
+          pods insecure
+          fallthrough in-addr.arpa ip6.arpa
+          ttl 30
+      - name: prometheus
+        parameters: 0.0.0.0:9153
+      - name: forward
+        parameters: . /etc/resolv.conf
+      - name: cache
+        parameters: "30"
+      - name: loop
+      - name: reload
+      - name: loadbalance
+extraVolumes:
+  - name: farm-routes
+    configMap:
+      name: vtafarm-internal-dns
+      optional: true
+      items:
+        - key: farm.rules
+          path: farm.rules
+extraVolumeMounts:
+  - name: farm-routes
+    mountPath: /etc/coredns/farm
+    readOnly: true
