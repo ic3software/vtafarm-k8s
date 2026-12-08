@@ -9,6 +9,7 @@ module "rke2" {
     server_pools                        = var.server_pools
     servers_are_workers                 = var.servers_are_workers
     worker_pools                        = var.worker_pools
+    multipathd_disabled_node_names      = var.multipathd_disabled_node_names
     os_image                            = var.os_image
     ssh_key_name                        = var.ssh_key_name
     ssh_allowed_cidrs                   = var.ssh_allowed_cidrs

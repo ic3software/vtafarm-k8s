@@ -56,5 +56,8 @@ runcmd:
   - [modprobe, overlay]
   - [modprobe, br_netfilter]
   - [systemctl, restart, systemd-sysctl]
+%{ if disable_multipathd ~}
+  - [systemctl, mask, --now, multipathd.socket, multipathd.service]
+%{ endif ~}
   - [systemctl, enable, --now, iscsid]
   - [bash, /usr/local/bin/rancher-node-bootstrap.sh]

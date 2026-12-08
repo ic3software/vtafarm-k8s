@@ -756,6 +756,7 @@ run "scopes_kubelet_reservations_to_canary_nodes" {
       system_reserved_cpu            = "250m"
       system_reserved_memory         = "256Mi"
       eviction_hard_memory_available = "512Mi"
+      multipathd_disabled_node_names = ["staging-control-plane-primary-1"]
       kubelet_reservation_node_names = ["staging-control-plane-primary-1"]
     }
     hcloud_token = "test-token"
@@ -780,6 +781,14 @@ run "scopes_kubelet_reservations_to_canary_nodes" {
         windows_node_command          = ""
       }]
     }
+  }
+
+  assert {
+    condition = alltrue([
+      for key, config in local.node_user_data :
+      contains(yamldecode(config).runcmd, ["systemctl", "mask", "--now", "multipathd.socket", "multipathd.service"]) == (key == "control-plane-primary-1")
+    ])
+    error_message = "Only the selected control-plane node should mask multipathd during first boot."
   }
 
   assert {

@@ -70,6 +70,12 @@ variable "worker_pools" {
   default = {}
 }
 
+variable "multipathd_disabled_node_names" {
+  description = "Full RKE2 node names on which cloud-init masks multipathd. Select nodes whose storage does not use device-mapper multipath."
+  type        = set(string)
+  default     = []
+}
+
 variable "os_image" {
   description = "Hetzner operating-system image for every node."
   type        = string
