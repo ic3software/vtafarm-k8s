@@ -336,8 +336,11 @@ make apply-rke2 CLUSTER=rke2-vtafarm-production
 ```
 
 Stack 03 configures CoreDNS to read `kube-system/vtafarm-internal-dns`.
-The Farm API populates it with mediator and VTC routes when it starts. For
-clusters provisioned before this feature, apply the updated stack once.
+The Farm API syncs running sessions every minute. Cluster DNS maps each VTA
+hostname to the load balancer’s public IPv4 address (`CLUSTER_INGRESS_IP`).
+Full stacks also register their VTC, mediator and DID hosting names. Trust
+Registry uses its Kubernetes Service name.
+Clusters that predate the CoreDNS mount need a one-time stack 03 update.
 
 Wait until the cluster is **Active** in Rancher, under Cluster Management. The first apply
 stores an empty, unusable `kube_config`, because Rancher is still creating the cluster while
