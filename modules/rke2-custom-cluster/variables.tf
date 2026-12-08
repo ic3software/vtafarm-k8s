@@ -22,8 +22,7 @@ variable "config" {
       server_type   = string
       auto_location = optional(bool, false)
     })), {})
-    multipathd_disabled_node_names = optional(set(string), [])
-    os_image                       = optional(string, "ubuntu-24.04")
+    os_image = optional(string, "ubuntu-24.04")
 
     ssh_key_name      = string
     ssh_allowed_cidrs = optional(list(string), ["0.0.0.0/0"])

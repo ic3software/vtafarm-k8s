@@ -139,10 +139,12 @@ same evacuation boundary for worker and server pools.
 
 ## Disable multipathd on Longhorn nodes
 
-For a cluster whose disks use single paths, add each approved node's full name to
-`multipathd_disabled_node_names` in stack 03. The default is an empty list. Cloud-init masks
-`multipathd.socket` and `multipathd.service` before RKE2 registration and keeps `iscsid`
-enabled for Longhorn. An existing server ignores changes to `user_data`.
+On new and replacement RKE2 servers and workers, cloud-init masks `multipathd.socket` and
+`multipathd.service` before RKE2 registration. It enables `iscsid` for Longhorn. These nodes
+use single-path storage.
+
+Existing nodes ignore changes to `user_data`. Disable multipathd on each host during its own
+maintenance window using the procedure below.
 
 For staging, start with `control-plane-primary-1`, then schedule separate maintenance windows for
 `worker-primary-1`, `control-plane-primary-2`, and `control-plane-primary-3`. Use one node at a
@@ -162,8 +164,8 @@ before moving to the next node.
    and verify the checksum after remount. For the staging incident, also verify the device
    whose WWID ends in `00050001` mounts with no device-mapper holder.
 4. With Longhorn replica scheduling still disabled, return one replicated PVC workload and
-   verify its original PV, mount and readiness. Re-cordon the node to hold it at this stage.
-   Restore general scheduling and Longhorn replica scheduling when the rollout calls for each.
+   verify its original PV, mount and readiness. After it passes, uncordon the Kubernetes node
+   and re-enable Longhorn replica scheduling before proceeding to the next node.
 
 If verification fails, keep the node cordoned. Restore the saved exclusions, unmask the socket
 and service, restore their previous enablement and active states, and recheck the workload

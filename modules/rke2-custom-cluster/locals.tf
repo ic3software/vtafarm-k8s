@@ -263,7 +263,6 @@ locals {
 
   node_user_data = {
     for key, node in local.nodes : key => templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
-      disable_multipathd      = contains(var.config.multipathd_disabled_node_names, node.name)
       hostname                = node.name
       use_private_network     = true
       node_private_ip         = node.requested_private_ip == null ? "" : node.requested_private_ip

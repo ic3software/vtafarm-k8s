@@ -77,9 +77,6 @@ ssh_allowed_cidrs = [
   "0.0.0.0/0"
 ]
 
-# Applies on first boot. Add existing nodes after testing the host change individually.
-# multipathd_disabled_node_names = ["<cluster-name>-control-plane-primary-1"]
-
 # Optional node reservations. Set all five values together or leave all five
 # commented out. The module preserves kubelet's filesystem eviction defaults.
 # kube_reserved_cpu              = "250m"

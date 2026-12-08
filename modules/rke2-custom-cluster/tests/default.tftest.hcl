@@ -301,6 +301,15 @@ run "dev_workers_without_load_balancer" {
   }
 
   assert {
+    condition = alltrue([
+      for config in values(local.node_user_data) :
+      index(yamldecode(config).runcmd, ["systemctl", "mask", "--now", "multipathd.socket", "multipathd.service"]) <
+      index(yamldecode(config).runcmd, ["bash", "/usr/local/bin/rancher-node-bootstrap.sh"])
+    ])
+    error_message = "Every server and worker must mask multipathd before RKE2 registration."
+  }
+
+  assert {
     condition = (
       one([for plugin in yamldecode(local.chart_values).rke2-coredns.servers[0].plugins : plugin.parameters if plugin.name == "import"]) == "/etc/coredns/farm/*.rules" &&
       yamldecode(local.chart_values).rke2-coredns.extraVolumes[0].configMap.optional &&
@@ -756,7 +765,6 @@ run "scopes_kubelet_reservations_to_canary_nodes" {
       system_reserved_cpu            = "250m"
       system_reserved_memory         = "256Mi"
       eviction_hard_memory_available = "512Mi"
-      multipathd_disabled_node_names = ["staging-control-plane-primary-1"]
       kubelet_reservation_node_names = ["staging-control-plane-primary-1"]
     }
     hcloud_token = "test-token"
@@ -781,14 +789,6 @@ run "scopes_kubelet_reservations_to_canary_nodes" {
         windows_node_command          = ""
       }]
     }
-  }
-
-  assert {
-    condition = alltrue([
-      for key, config in local.node_user_data :
-      contains(yamldecode(config).runcmd, ["systemctl", "mask", "--now", "multipathd.socket", "multipathd.service"]) == (key == "control-plane-primary-1")
-    ])
-    error_message = "Only the selected control-plane node should mask multipathd during first boot."
   }
 
   assert {
