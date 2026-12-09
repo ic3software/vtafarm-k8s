@@ -528,19 +528,19 @@ locals {
                   100 * max by (namespace, label_session_id, label_app) (
                     vtafarm:pod_persistent_volume_used_bytes
                     / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                  ) >= 75
+                  ) > 50
                 ) and (
                   100 * max by (namespace, label_session_id, label_app) (
                     vtafarm:pod_persistent_volume_used_bytes
                     / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                  ) < 90
+                  ) <= 80
                 )
               PROMQL
               for    = "15m"
               labels = { audience = "tenant", category = "resource", resource = "storage", severity = "warning" }
               annotations = {
-                summary       = "Storage usage is above 75%"
-                description   = "This component has used at least 75% of its persistent storage for 15 minutes. Plan a storage increase before it fills."
+                summary       = "Storage usage is above 50%"
+                description   = "This component has used more than 50% of its persistent storage for 15 minutes. Ask a farm administrator to expand the volume before it fills."
                 usage_percent = "{{ printf \"%.1f\" $value }}"
               }
             },
@@ -550,13 +550,13 @@ locals {
                 100 * max by (namespace, label_session_id, label_app) (
                   vtafarm:pod_persistent_volume_used_bytes
                   / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                ) >= 90
+                ) > 80
               PROMQL
               for    = "5m"
               labels = { audience = "tenant", category = "resource", resource = "storage", severity = "critical" }
               annotations = {
-                summary       = "Storage usage is above 90%"
-                description   = "This component has used at least 90% of its persistent storage and may stop writing data. Increase storage capacity urgently."
+                summary       = "Storage usage is above 80%"
+                description   = "This component has used more than 80% of its persistent storage and may stop writing data. Increase storage capacity urgently."
                 usage_percent = "{{ printf \"%.1f\" $value }}"
               }
             },

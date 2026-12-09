@@ -480,9 +480,22 @@ run "tenant_alerts_and_webhook" {
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[0]["for"] == "10m" &&
       strcontains(yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[0].expr, "vtafarm:pod_cpu_usage_cores:rate5m") &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[1]["for"] == "5m" &&
+      yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[4]["for"] == "15m" &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[7].alert == "VTAFarmComponentCrashLooping"
     )
     error_message = "All eight tenant alert rules must be rendered."
+  }
+
+  assert {
+    condition = sort([
+      for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules :
+      "${rule.alert}/${rule.labels.severity}/${rule["for"]}"
+      if rule.labels.resource == "storage" && (
+        (strcontains(rule.expr, ") > 50") && strcontains(rule.expr, ") <= 80")) ||
+        strcontains(rule.expr, ") > 80")
+      )
+    ]) == tolist(["VTAFarmStorageUsageCritical/critical/5m", "VTAFarmStorageUsageHigh/warning/15m"])
+    error_message = "Storage must warn above 50% through 80% for 15m and become critical above 80% for 5m."
   }
 }
 
