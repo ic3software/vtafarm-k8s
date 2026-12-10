@@ -420,6 +420,22 @@ locals {
               PROMQL
             },
             {
+              record = "vtafarm:pod_persistent_volume_available_bytes"
+              expr   = <<-PROMQL
+                max by (namespace, pod, persistentvolumeclaim, label_session_id, label_app) (
+                  max by (namespace, persistentvolumeclaim) (
+                    kubelet_volume_stats_available_bytes
+                  )
+                  * on (namespace, persistentvolumeclaim) group_right
+                  max by (namespace, pod, persistentvolumeclaim) (
+                    kube_pod_spec_volumes_persistentvolumeclaims_info
+                  )
+                  * on (namespace, pod) group_left(label_session_id, label_app)
+                  kube_pod_labels{label_session_id!=""}
+                )
+              PROMQL
+            },
+            {
               record = "vtafarm:pod_persistent_volume_capacity_bytes"
               expr   = <<-PROMQL
                 max by (namespace, pod, persistentvolumeclaim, label_session_id, label_app) (
