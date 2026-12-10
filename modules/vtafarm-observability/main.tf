@@ -19,6 +19,19 @@ locals {
     "5m" = "5 minutes"
   }, var.config.tenant_alert_critical_for, var.config.tenant_alert_critical_for)
 
+  storage_used      = "max by (namespace, label_session_id, label_app) (vtafarm:pod_persistent_volume_used_bytes)"
+  storage_available = "max by (namespace, label_session_id, label_app) (vtafarm:pod_persistent_volume_available_bytes)"
+  storage_percent   = "(100 * ${local.storage_used} / (${local.storage_used} + ${local.storage_available}))"
+
+  # Keep measurements in annotations: changing a label would reset the alert's identity and timer.
+  storage_annotations = {
+    for field, metric in {
+      storage_requested_bytes = "vtafarm:pod_persistent_volume_capacity_bytes"
+      storage_used_bytes      = "vtafarm:pod_persistent_volume_used_bytes"
+      storage_available_bytes = "vtafarm:pod_persistent_volume_available_bytes"
+    } : field => "{{ with query (printf \"max(${metric}{namespace=%q,label_session_id=%q,label_app=%q})\" $labels.namespace $labels.label_session_id $labels.label_app) }}{{ . | first | value | printf \"%.0f\" }}{{ end }}"
+  }
+
   # The RKE2 control-plane processes are static pods whose metrics listeners
   # are not exposed through the Services this chart assumes. Keep their
   # monitors and matching rules off until an authenticated RKE2-specific
@@ -420,6 +433,22 @@ locals {
               PROMQL
             },
             {
+              record = "vtafarm:pod_persistent_volume_available_bytes"
+              expr   = <<-PROMQL
+                max by (namespace, pod, persistentvolumeclaim, label_session_id, label_app) (
+                  max by (namespace, persistentvolumeclaim) (
+                    kubelet_volume_stats_available_bytes
+                  )
+                  * on (namespace, persistentvolumeclaim) group_right
+                  max by (namespace, pod, persistentvolumeclaim) (
+                    kube_pod_spec_volumes_persistentvolumeclaims_info
+                  )
+                  * on (namespace, pod) group_left(label_session_id, label_app)
+                  kube_pod_labels{label_session_id!=""}
+                )
+              PROMQL
+            },
+            {
               record = "vtafarm:pod_persistent_volume_capacity_bytes"
               expr   = <<-PROMQL
                 max by (namespace, pod, persistentvolumeclaim, label_session_id, label_app) (
@@ -523,42 +552,25 @@ locals {
             },
             {
               alert  = "VTAFarmStorageUsageHigh"
-              expr   = <<-PROMQL
-                (
-                  100 * max by (namespace, label_session_id, label_app) (
-                    vtafarm:pod_persistent_volume_used_bytes
-                    / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                  ) > 50
-                ) and (
-                  100 * max by (namespace, label_session_id, label_app) (
-                    vtafarm:pod_persistent_volume_used_bytes
-                    / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                  ) <= 80
-                )
-              PROMQL
+              expr   = "${local.storage_percent} > 50 and ${local.storage_percent} <= 80"
               for    = "15m"
               labels = { audience = "tenant", category = "resource", resource = "storage", severity = "warning" }
-              annotations = {
-                summary       = "Storage usage is above 50%"
-                description   = "This component has used more than 50% of its persistent storage for 15 minutes. Ask a farm administrator to expand the volume before it fills."
+              annotations = merge(local.storage_annotations, {
+                summary       = "Usable storage is over 50% full"
+                description   = "More than half of the usable space has been in use for 15 minutes. Allow room for new data and the database journal."
                 usage_percent = "{{ printf \"%.1f\" $value }}"
-              }
+              })
             },
             {
               alert  = "VTAFarmStorageUsageCritical"
-              expr   = <<-PROMQL
-                100 * max by (namespace, label_session_id, label_app) (
-                  vtafarm:pod_persistent_volume_used_bytes
-                  / clamp_min(vtafarm:pod_persistent_volume_capacity_bytes, 1)
-                ) > 80
-              PROMQL
+              expr   = "${local.storage_percent} > 80"
               for    = "5m"
               labels = { audience = "tenant", category = "resource", resource = "storage", severity = "critical" }
-              annotations = {
-                summary       = "Storage usage is above 80%"
-                description   = "This component has used more than 80% of its persistent storage and may stop writing data. Increase storage capacity urgently."
+              annotations = merge(local.storage_annotations, {
+                summary       = "Usable storage is over 80% full"
+                description   = "More than 80% of the usable space has been in use for 5 minutes. Expand the volume before database writes start to fail."
                 usage_percent = "{{ printf \"%.1f\" $value }}"
-              }
+              })
             },
             {
               alert  = "VTAFarmMemoryOOMKilled"

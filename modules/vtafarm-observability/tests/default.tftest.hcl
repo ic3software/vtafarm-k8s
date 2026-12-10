@@ -323,6 +323,15 @@ run "prometheus_on_retained_hcloud_volume" {
   assert {
     condition = one([
       for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap.vtafarm-pod-resources.groups[0].rules :
+      strcontains(rule.expr, "kubelet_volume_stats_available_bytes") && strcontains(rule.expr, "max by (namespace, persistentvolumeclaim)")
+      if rule.record == "vtafarm:pod_persistent_volume_available_bytes"
+    ])
+    error_message = "Available storage must use filesystem measurements deduplicated by PVC."
+  }
+
+  assert {
+    condition = one([
+      for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap.vtafarm-pod-resources.groups[0].rules :
       strcontains(rule.expr, "kube_persistentvolumeclaim_resource_requests_storage_bytes")
       if rule.record == "vtafarm:pod_persistent_volume_capacity_bytes"
     ])
@@ -484,6 +493,19 @@ run "tenant_alerts_and_webhook" {
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[7].alert == "VTAFarmComponentCrashLooping"
     )
     error_message = "All eight tenant alert rules must be rendered."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules :
+      strcontains(rule.expr, "vtafarm:pod_persistent_volume_available_bytes") &&
+      !strcontains(rule.expr, "persistent_volume_capacity_bytes") &&
+      strcontains(rule.annotations.storage_requested_bytes, "vtafarm:pod_persistent_volume_capacity_bytes") &&
+      strcontains(rule.annotations.storage_used_bytes, "vtafarm:pod_persistent_volume_used_bytes") &&
+      strcontains(rule.annotations.storage_available_bytes, "vtafarm:pod_persistent_volume_available_bytes")
+      if rule.labels.resource == "storage"
+    ])
+    error_message = "Storage alerts must use filesystem readings and attach the requested, used and available byte counts."
   }
 
   assert {
