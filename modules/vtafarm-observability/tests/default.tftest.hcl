@@ -496,6 +496,19 @@ run "tenant_alerts_and_webhook" {
   }
 
   assert {
+    condition = alltrue([
+      for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules :
+      strcontains(rule.expr, "vtafarm:pod_persistent_volume_available_bytes") &&
+      !strcontains(rule.expr, "persistent_volume_capacity_bytes") &&
+      strcontains(rule.annotations.storage_requested_bytes, "vtafarm:pod_persistent_volume_capacity_bytes") &&
+      strcontains(rule.annotations.storage_used_bytes, "vtafarm:pod_persistent_volume_used_bytes") &&
+      strcontains(rule.annotations.storage_available_bytes, "vtafarm:pod_persistent_volume_available_bytes")
+      if rule.labels.resource == "storage"
+    ])
+    error_message = "Storage alerts must use filesystem readings and attach the requested, used and available byte counts."
+  }
+
+  assert {
     condition = sort([
       for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules :
       "${rule.alert}/${rule.labels.severity}/${rule["for"]}"
