@@ -136,3 +136,10 @@ worker_pools = {
 
 Add the new worker pool in one apply and remove the old pool in a later apply. Longhorn uses the
 same evacuation boundary for worker and server pools.
+
+## Longhorn storage requirements
+
+RKE2 servers and workers use single-path storage. Cloud-init masks
+`multipathd.socket` and `multipathd.service` before RKE2 registration
+to prevent multipathd from claiming Longhorn devices. It also enables
+`iscsid` for Longhorn.
