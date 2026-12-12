@@ -137,36 +137,9 @@ worker_pools = {
 Add the new worker pool in one apply and remove the old pool in a later apply. Longhorn uses the
 same evacuation boundary for worker and server pools.
 
-## Disable multipathd on Longhorn nodes
+## Longhorn storage requirements
 
-On new and replacement RKE2 servers and workers, cloud-init masks `multipathd.socket` and
-`multipathd.service` before RKE2 registration. It enables `iscsid` for Longhorn. These nodes
-use single-path storage.
-
-Existing nodes ignore changes to `user_data`. Disable multipathd on each host during its own
-maintenance window using the procedure below.
-
-For staging, start with `control-plane-primary-1`, then schedule separate maintenance windows for
-`worker-primary-1`, `control-plane-primary-2`, and `control-plane-primary-3`. Use one node at a
-time. Before evacuating the worker, return the verified first node to scheduling. Loki and Vault
-require distinct hosts for their replicas. Confirm a valid destination for each pod and replica
-before moving to the next node.
-
-1. Cordon the node. Move its PVC consumers using the eviction API and verify their readiness
-   on the original volumes. Use Longhorn replica eviction and confirm the node has zero volume
-   attachments and replicas. Check etcd quorum before each control-plane maintenance window.
-2. Confirm that no filesystem or other storage device depends on a multipath map. Save any
-   local Longhorn-specific multipath exclusions. Run
-   `systemctl mask --now multipathd.socket multipathd.service`, then move the saved exclusions
-   out of `/etc/multipath/conf.d/`. Verify that both units are inactive and masked. Check that
-   `iscsid` is active.
-3. Mount a disposable Longhorn PVC on the cordoned node, write test data, fully detach it,
-   and verify the checksum after remount. For the staging incident, also verify the device
-   whose WWID ends in `00050001` mounts with no device-mapper holder.
-4. With Longhorn replica scheduling still disabled, return one replicated PVC workload and
-   verify its original PV, mount and readiness. After it passes, uncordon the Kubernetes node
-   and re-enable Longhorn replica scheduling before proceeding to the next node.
-
-If verification fails, keep the node cordoned. Restore the saved exclusions, unmask the socket
-and service, restore their previous enablement and active states, and recheck the workload
-and volume before proceeding.
+RKE2 servers and workers use single-path storage. Cloud-init masks
+`multipathd.socket` and `multipathd.service` before RKE2 registration
+to prevent multipathd from claiming Longhorn devices. It also enables
+`iscsid` for Longhorn.
