@@ -304,7 +304,8 @@ control plane. Stop and read the provider CHANGELOG before continuing.
 After Rancher upgrades or manual drains, run the read-only checks from the repository root.
 
 ```bash
-make maintenance-check CLUSTER=rke2-vtafarm-production
+make maintenance-check CLUSTER=rke2-vtafarm-production   # nodes and Vault
+make node-check CLUSTER=rke2-vtafarm-production    # readiness, cordons and kernel versions
 make vault-check CLUSTER=rke2-vtafarm-production   # farm and transit only
 ```
 

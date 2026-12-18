@@ -481,7 +481,14 @@ vault-status: check-vtafarm-platform ## Show Vault, Longhorn and certificate hea
 	kubectl -n "$${VAULT_NS:-vault}" get statefulset vault -o custom-columns=TARGET:.status.updateRevision,DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas; \
 	kubectl -n "$${VAULT_NS:-vault}" get pods -L controller-revision-hash,vault-active,vault-sealed
 
-.PHONY: vault-check maintenance-check
+.PHONY: node-check vault-check maintenance-check
+node-check: check-rke2-cluster ## Check node readiness, cordons and kernel versions (CLUSTER=name)
+	@test -s "$(RKE2_KUBECONFIG_FILE)" || { \
+	  echo "missing kubeconfig: run make kubeconfig-rke2 CLUSTER=$(CLUSTER)" >&2; \
+	  exit 2; \
+	}
+	@KUBECONFIG="$(RKE2_KUBECONFIG_FILE)" bash "$(ROOT)/scripts/maintenance-check.sh" nodes
+
 vault-check: check-vtafarm-platform ## Verify farm revisions, HA roles and unseal status (CLUSTER=name)
 	@KUBECONFIG=$(RKE2_KUBECONFIG_FILE) bash $(ROOT)/scripts/maintenance-check.sh vault
 
