@@ -6,7 +6,20 @@ the farm Vault then **auto-unseals** from it (no manual step).
 
 ---
 
+For stale revisions after node maintenance, go directly to
+[reconcile farm pods](#reconcile-farm-pods-after-maintenance). Leave transit running.
+
 ## Before you start
+
+From the repository root, select the downstream cluster in a dedicated shell. Replace
+the example name and verify the context before making changes.
+
+```bash
+export CLUSTER=rke2-vtafarm-production
+export KUBECONFIG="$PWD/stacks/03-rke2-clusters/clusters/$CLUSTER/kubeconfig.yaml"
+kubectl config current-context
+make maintenance-check CLUSTER="$CLUSTER"
+```
 
 - **Register the HashiCorp helm repo** (one-time per machine) — `helm dependency
   build` resolves the subchart through it, or it fails with `no repository
@@ -19,12 +32,15 @@ the farm Vault then **auto-unseals** from it (no manual step).
 
 - **Have the transit unseal keys ready** — 3 of 5, from `transit-init.json`. You
   WILL need them in Step 2.
-- **Take a farm snapshot — required, do not skip.** This is your restore point if
-  the upgrade goes wrong:
+- **Take a farm Raft snapshot** before upgrading or replacing pods. Use an authenticated
+  Vault CLI pointed at the intended farm. Store the snapshot outside Git in protected storage.
+  Verify it with `vault operator raft snapshot inspect` and keep the recovery keys available.
 
   ```bash
-  kubectl exec -n vault vault-0 -- sh -c 'VAULT_TOKEN=<token> vault operator raft snapshot save /tmp/pre.snap'
-  kubectl cp vault/vault-0:/tmp/pre.snap ./pre.snap
+  vault operator raft list-peers
+  vault operator raft autopilot state
+  vault operator raft snapshot save "${BACKUP_DIR:?set a private backup directory}/pre.snap"
+  vault operator raft snapshot inspect "$BACKUP_DIR/pre.snap"
   ```
 
 ---
@@ -34,7 +50,7 @@ the farm Vault then **auto-unseals** from it (no manual step).
 Bump `vault_chart_version` in the cluster's `terraform.tfvars`, then:
 
 ```bash
-make apply-vtafarm-platform CLUSTER=<name>
+make apply-vtafarm-platform CLUSTER="$CLUSTER"
 
 # The chart's StatefulSet defaults to updateStrategyType: OnDelete, so the apply
 # only stages the change — it does NOT restart the pod. Delete it to apply; the
@@ -67,72 +83,91 @@ while transit is up and unsealed.
 
 ---
 
-## Step 3 — Upgrade farm / vault (restarts the vault pod)
+## Step 3 — Upgrade the farm
 
-The same `make apply-vtafarm-platform` already staged this one — both releases
-come from the same module.
-
-```bash
-# OnDelete again — delete the pod to apply (replicas: 1):
-kubectl delete pod vault-0 -n vault
-kubectl get   pod vault-0 -n vault -w    # wait until Ready 1/1 (auto-unseals)
-```
-
-The pod restarts and **auto-unseals from transit — no manual unseal needed**.
-
-> At `replicas: 3`: delete standby pods one at a time (verify each is Ready +
-> unsealed before the next), and delete the active/leader pod last.
-
----
+The same apply staged both releases. Keep `OnDelete` so the operator can choose the order.
+For an HA version upgrade follow the
+[Vault upgrade procedure](https://developer.hashicorp.com/vault/docs/deploy/kubernetes/helm/run#upgrading-vault)
+for the installed version and storage backend. Upgrade one standby at a time. Check unseal
+and Raft health after each change. Handle the active server last. With a single replica,
+schedule downtime for the restart.
 
 ## Step 4 — Verify
 
 ```bash
-kubectl get pods -n vault                                  # vault-0 Ready 1/1
-kubectl exec -n vault vault-0 -- vault status              # Sealed=false
+make vault-check CLUSTER="$CLUSTER"
 ```
 
----
+The check reads the farm StatefulSet, its pods and Vault health endpoints through the
+Kubernetes API. It needs `get` on `pods/proxy` in the farm namespace. It fails on missing
+data, an incomplete rollout, an unhealthy standby connection, a sealed or uninitialized
+server, or an active count other than one. A Ready pod can still be sealed because the
+farm readiness probe accepts HTTP 204 for sealed and uninitialized servers.
+
+Transit accepts connections from the farm namespace only. The check reads the transit
+pod and lists EndpointSlices. It verifies that the pod uses the chart's local
+`vault status` readiness probe and that the same pod is a ready service endpoint on
+port 8200. A changed probe requires review. These checks do not test the network path
+from a farm pod or perform an unseal operation.
+
+## Reconcile farm pods after maintenance
+
+Use this procedure for a three-voter farm when only temporary scheduling overrides
+differ. No chart change or transit restart is needed. Select the cluster and take the
+[pre-maintenance snapshot](#before-you-start). Check the Vault CLI target separately
+from the Kubernetes context. Stop if transit is sealed, the snapshot cannot be verified,
+or Raft lacks three healthy voters and one leader.
+
+1. Run `make vault-check CLUSTER="$CLUSTER"`. Proceed only for revision differences.
+   Inspect the target and each stale ControllerRevision. Confirm the desired template has
+   no temporary hostname pin or maintenance toleration. Investigate any other difference.
+2. Confirm the PVCs are bound, the Longhorn volumes are healthy, and the disruption
+   budget allows one eviction. Pause other maintenance. Choose **one stale standby**.
+   Verify the role again just before eviction. Leave an up-to-date active server alone.
+3. Request a normal eviction for that pod, keeping its PVC and Raft membership. The UID
+   precondition protects a replacement with the same name. If the budget blocks eviction,
+   stop and investigate. Never bypass it with a forced deletion.
+
+   ```bash
+   kubectl -n vault get pdb,pvc
+   pod='REPLACE_WITH_VERIFIED_STALE_STANDBY'
+   target=$(kubectl -n vault get sts vault -o jsonpath='{.status.updateRevision}')
+   pod_uid=$(kubectl -n vault get pod "$pod" -o json |
+     jq -er --arg target "${target:?missing target revision}" '
+       select(.metadata.deletionTimestamp == null and
+         .metadata.labels["vault-active"] == "false" and
+         .metadata.labels["vault-sealed"] == "false" and
+         .metadata.labels["controller-revision-hash"] != null and
+         .metadata.labels["controller-revision-hash"] != $target) | .metadata.uid')
+   jq -n --arg name "$pod" --arg uid "${pod_uid:?missing pod UID}" \
+     '{apiVersion:"policy/v1",kind:"Eviction",metadata:{name:$name,namespace:"vault"},
+       deleteOptions:{preconditions:{uid:$uid}}}' |
+     kubectl create --raw "/api/v1/namespaces/vault/pods/$pod/eviction" -f -
+   ```
+
+4. Wait for a **new UID** on the same pod name. Run `make vault-check CLUSTER="$CLUSTER"`
+   again. Require the replacement to be Ready, unsealed and on the target revision.
+   Check `vault operator raft list-peers` and `vault operator raft autopilot state` for
+   three healthy voters and replication catch-up. A remaining stale standby can still
+   cause the revision check to fail. Stop on any other failure or unexpected role change.
+5. Repeat from step 2 for the next stale standby. Finish only when `make maintenance-check
+   CLUSTER="$CLUSTER"` passes and `KubeStatefulSetUpdateNotRolledOut` clears in Prometheus.
 
 ## Node drain / full-cluster RKE2 upgrade
 
-Simple path — accepts a brief farm outage while pods churn. Just upgrade the
-cluster, then unseal transit once at the end; `vault-0` auto-unseals from it.
+Take the snapshot and check transit recovery access before starting the upgrade in
+Rancher. Drain one node at a time. Inspect the live `kubectl -n vault get pdb` budget
+and wait for the farm to recover before moving on. A single-replica farm needs a separate
+outage plan. If transit restarts, unseal it as in step 2 before expecting farm auto-unseal.
 
-### Step 1 — Trigger the upgrade in Rancher
+After restoring the scheduling settings, run `make maintenance-check CLUSTER="$CLUSTER"`.
+With `OnDelete`, removing a temporary pin only updates the template. Existing pods can
+still carry the old revision. Follow the reconciliation procedure above for the farm.
 
-First take a farm snapshot and have the 3 transit unseal keys ready (see
-"Before you start"). Then start the cluster upgrade in Rancher (concurrency 1 is
-fine).
+### Optional — keep transit on an upgraded node
 
-### Step 2 — If it stalls on vault-0, unblock it
-
-If your upgrade strategy drains nodes, the drain of `vault-0`'s node **hangs** — its
-**PodDisruptionBudget** (`maxUnavailable: 0`) blocks eviction. Delete the pod to let
-the drain proceed (delete bypasses the PDB):
-
-```bash
-kubectl delete pod vault-0 -n vault
-```
-
-### Step 3 — Unseal transit, then verify
-
-After the upgrade, transit is sealed; unseal it once and farm auto-unseals:
-
-```bash
-kubectl exec -n vault-transit vault-transit-0 -- vault operator unseal <key-1>
-kubectl exec -n vault-transit vault-transit-0 -- vault operator unseal <key-2>
-kubectl exec -n vault-transit vault-transit-0 -- vault operator unseal <key-3>
-
-kubectl get nodes                                              # all Ready, new VERSION
-kubectl exec -n vault-transit vault-transit-0 -- vault status  # Sealed=false
-kubectl exec -n vault       vault-0          -- vault status   # Sealed=false, Ready
-```
-
-### Optional — zero-downtime (avoid the farm outage)
-
-Only if you can't accept the brief farm outage above. The idea: keep transit alive
-and unsealed the whole time, so farm never loses its unseal source.
+Moving transit requires a manual unseal. Schedule this separately from farm pod
+replacement so that every farm restart has an available unseal source.
 
 Start the Rancher upgrade (concurrency 1) and wait for the **first** node to finish —
 that Rancher-upgraded node is your **anchor**. (It must be Rancher-upgraded: Rancher
@@ -148,9 +183,9 @@ kubectl exec -n vault-transit vault-transit-0 -- vault operator unseal <key-2>
 kubectl exec -n vault-transit vault-transit-0 -- vault operator unseal <key-3>
 ```
 
-Let Rancher finish the rest; `kubectl delete pod vault-0 -n vault` when its node
-drains (as in Step 2) — it re-lands and auto-unseals from the pinned transit. When
-the whole upgrade is done, remove the pin:
+Let Rancher finish one node at a time, checking farm health between drains. When the
+whole upgrade is done, remove the transit pin and repeat the maintenance check. The
+transit pod retains its previous revision until its next planned restart.
 
 ```bash
 kubectl -n vault-transit patch statefulset vault-transit --type=json \
@@ -167,7 +202,7 @@ or cluster state. It **overwrites everything**, so anything written after the
 snapshot is lost. Restore into a **running, unsealed** farm Vault with a root token:
 
 ```bash
-kubectl cp ./pre.snap vault/vault-0:/tmp/pre.snap
+kubectl cp "${BACKUP_DIR:?set the backup directory}/pre.snap" vault/vault-0:/tmp/pre.snap
 kubectl exec -n vault vault-0 -- sh -c \
   'VAULT_TOKEN=<root-token> vault operator raft snapshot restore /tmp/pre.snap'
 ```

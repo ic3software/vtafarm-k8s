@@ -110,6 +110,7 @@ lint: ## Check OpenTofu formatting and Markdown style
 	$(MAKE) test-kubeconfig
 	$(MAKE) test-retired-nodes
 	$(MAKE) test-vault-pki
+	$(MAKE) test-maintenance-check
 	$(MAKE) test-vta-resource-pressure
 	markdownlint-cli2
 
@@ -128,6 +129,10 @@ test-retired-nodes: ## Test Rancher and Longhorn node retirement without cluster
 
 test-vault-pki: ## Test the internal Vault certificate and trust-bundle chart
 	bash scripts/tests/vault-pki.sh
+
+.PHONY: test-maintenance-check
+test-maintenance-check: ## Test post-maintenance checks without cluster access
+	bash scripts/tests/maintenance-check.sh
 
 test-vta-resource-pressure: ## Test safe VTA pressure planning without cluster access
 	bash scripts/tests/vta-resource-pressure.sh
@@ -471,8 +476,24 @@ vault-status: check-vtafarm-platform ## Show Vault, Longhorn and certificate hea
 	echo; echo "== storage classes =="; kubectl get storageclass; \
 	echo; echo "== longhorn =="; kubectl -n longhorn-system get pods 2>/dev/null || true; \
 	echo; echo "== certificates =="; kubectl get certificate -A 2>/dev/null || true; \
-	echo; echo "== transit vault =="; kubectl -n vault-transit get pods,pvc 2>/dev/null || true; \
-	echo; echo "== farm vault =="; kubectl -n vault get pods,pvc 2>/dev/null || true
+	echo; echo "== transit vault =="; kubectl -n "$${TRANSIT_NS:-vault-transit}" get pods,pvc 2>/dev/null || true; \
+	echo; echo "== farm vault =="; kubectl -n "$${VAULT_NS:-vault}" get pvc; \
+	kubectl -n "$${VAULT_NS:-vault}" get statefulset vault -o custom-columns=TARGET:.status.updateRevision,DESIRED:.spec.replicas,UPDATED:.status.updatedReplicas; \
+	kubectl -n "$${VAULT_NS:-vault}" get pods -L controller-revision-hash,vault-active,vault-sealed
+
+.PHONY: node-check vault-check maintenance-check
+node-check: check-rke2-cluster ## Check node readiness, cordons and kernel versions (CLUSTER=name)
+	@test -s "$(RKE2_KUBECONFIG_FILE)" || { \
+	  echo "missing kubeconfig: run make kubeconfig-rke2 CLUSTER=$(CLUSTER)" >&2; \
+	  exit 2; \
+	}
+	@KUBECONFIG="$(RKE2_KUBECONFIG_FILE)" bash "$(ROOT)/scripts/maintenance-check.sh" nodes
+
+vault-check: check-vtafarm-platform ## Verify farm revisions, HA roles and unseal status (CLUSTER=name)
+	@KUBECONFIG=$(RKE2_KUBECONFIG_FILE) bash $(ROOT)/scripts/maintenance-check.sh vault
+
+maintenance-check: check-vtafarm-platform ## Check nodes and Vault after maintenance (CLUSTER=name)
+	@KUBECONFIG=$(RKE2_KUBECONFIG_FILE) bash $(ROOT)/scripts/maintenance-check.sh all
 
 # --- day-2 ------------------------------------------------------------------
 

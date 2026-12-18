@@ -264,4 +264,5 @@ for ((index = SERVER_COUNT - 1; index >= 0; index--)); do
   fi
 done
 
+bash "$ROOT/scripts/maintenance-check.sh" nodes
 log "OS replacement complete: all ${SERVER_COUNT} nodes use ${TARGET_IMAGE}"

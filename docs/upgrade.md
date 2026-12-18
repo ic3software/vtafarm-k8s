@@ -299,6 +299,27 @@ control plane. Stop and read the provider CHANGELOG before continuing.
 
 ---
 
+## Post-maintenance checks
+
+After Rancher upgrades or manual drains, run the read-only checks from the repository root.
+
+```bash
+make maintenance-check CLUSTER=rke2-vtafarm-production   # nodes and Vault
+make node-check CLUSTER=rke2-vtafarm-production    # readiness, cordons and kernel versions
+make vault-check CLUSTER=rke2-vtafarm-production   # farm and transit only
+```
+
+Use `VAULT_NS` and `TRANSIT_NS` for custom namespaces. A failed check exits nonzero.
+Check the running kernel against the installed kernels and `/var/run/reboot-required`
+on any outlier. Confirm the intended node image before scheduling a reboot. An intentional
+difference between node pools also triggers the check. For stale Vault revisions see
+[reconcile farm pods](vault-upgrade.md#reconcile-farm-pods-after-maintenance).
+
+`make upgrade-packages` runs the node checks at the end and includes Vault for downstream
+clusters with a local stack 04 root. `make upgrade-os` checks the management nodes only.
+If a check fails, investigate and rerun the check separately. The checks never restart pods
+or reboot nodes.
+
 ## Checklist
 
 ```text
@@ -311,4 +332,6 @@ control plane. Stop and read the provider CHANGELOG before continuing.
 [ ] Rancher UI reachable, downstream clusters Active
 [ ] make upgrade-packages completes on every cluster
 [ ] make upgrade-os completes successfully
+[ ] all nodes Ready and schedulable, running kernels verified
+[ ] make maintenance-check passes on each affected farm after temporary overrides are removed
 ```
