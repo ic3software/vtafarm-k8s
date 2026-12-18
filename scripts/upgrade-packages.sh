@@ -313,3 +313,9 @@ log "done: ${UPGRADED} node(s) upgraded, ${REBOOTED} rebooted, ${SKIPPED} alread
 # Ubuntu rolls some updates out in phases, so a node can legitimately still
 # report packages pending right after a successful run. They land on a later one.
 log "re-check with: make upgrade-packages-check${CLUSTER:+ CLUSTER=$CLUSTER}"
+
+if [[ -n "$CLUSTER" && -d "$ROOT/stacks/04-vtafarm-platform/clusters/$CLUSTER" ]]; then
+  bash "$ROOT/scripts/maintenance-check.sh" all
+else
+  bash "$ROOT/scripts/maintenance-check.sh" nodes
+fi
