@@ -258,6 +258,11 @@ Vault and Longhorn impact, and expected downtime. State what is uncertain.
 | Dev | Pause traffic and jobs, then reboot the only node. The whole cluster will be offline. |
 | Staging or production | Cordon, drain and reboot this node. Pods may be unavailable while they move. |
 
+**Dev only:** With the reboot request, ask the user to run `make dev-tunnel` in the
+parent workspace (`make -C .. dev-tunnel` from this repository) and keep the existing
+`cloudflared` connector online through recovery. Wait for confirmation that both are
+running before pausing traffic. Starting the tunnel does not authorize a reboot.
+
 Ask the user to **proceed now** or **defer** for this node. **End your turn and wait for
 an explicit reply in chat.**
 
@@ -271,6 +276,10 @@ proceeding. If the impact changes, ask again. If the reboot is no longer needed,
 [verify services](#verify-services).
 
 ### Dev
+
+Dev has no in-cluster vtafarm API or frontend. Some tenants use a `vta-activate` init
+container that waits for the external dev API on every pod start. `make dev` starts
+localhost mode. These pods need the API reachable through the dev tunnel.
 
 After approval, pause traffic and background jobs. **Skip the drain** and leave the node
 schedulable. Go straight to [reboot the selected node](#reboot-the-selected-node).
@@ -352,11 +361,20 @@ kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}{"\n"}'
 Confirm the approved kernel and repeat the [health checks](#health-checks).
 **Only if you drained this node**, run `kubectl uncordon "$NODE"`.
 
-Check the selected environment's API `/health` and an existing VTA tenant's `/readyz`
-through its ingress. Require HTTP 200 from both. The tenant's root path can return an
-[empty 404](cluster-migration.md#9-common-problems). If you paused dev traffic and jobs,
-resume them once both work. Review any services still using old libraries and report
-deferred fixes. Continue with the next node using the same target.
+In every environment, require HTTP 200 from an existing VTA tenant's `/readyz` through
+its ingress. The tenant's root path can return an [empty 404](cluster-migration.md#9-common-problems).
+
+- **Dev** uses tenant ingress and PostgreSQL. Skip the API `/health` check and do not ask
+  for an API URL. Confirm PostgreSQL accepts connections with
+  `kubectl -n default exec deploy/vtafarm-dev-postgres -- pg_isready -U postgres -d vtafarm`.
+  Check that all previously Ready tenants recover, including those without ingress.
+  If a pod stalls in `vta-activate`, check `make -C .. status` and the dev tunnel connection.
+  Resume paused traffic and jobs once tenant readiness and PostgreSQL pass.
+- **Staging and production** also require HTTP 200 from the selected environment's API
+  `/health` through its ingress.
+
+Review any services still using old libraries and report deferred fixes.
+Continue with the next node using the same target.
 Repeat the approval in step 4 for every node that needs a reboot.
 
 **After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
