@@ -1,8 +1,9 @@
 # Ubuntu security and kernel updates on RKE2
 
-Apply security fixes and the approved kernel in one maintenance window. **Decide whether
-to reboot after both checks.** If the target is running and Ubuntu has no reboot request,
-leave the node in service. An APT index refresh alone never calls for a reboot.
+Review security fixes, kernel changes and optional routine upgrades together. Finish all
+approved updates on each node before deciding whether it needs one reboot. If the target
+is running and Ubuntu has no reboot request, leave the node in service. An APT index
+refresh alone never calls for a reboot.
 
 ## Run with an AI assistant
 
@@ -24,9 +25,9 @@ For a manual update, [start at step 1](#1-compare-running-kernels-in-one-cluster
   ask which one to use. **Read and change only `rke2-vtafarm-$ENVIRONMENT`.** This includes
   kubeconfigs, state, SSH, backups and application checks. Never query another environment,
   even for read-only validation. Keep this scope when following linked instructions.
-- Start read-only. Compare running kernels within the selected cluster, then report kernel
-  options and security fixes separately for every node. Include the reboot flag and
-  expected downtime.
+- Start read-only. Compare running kernels within the selected cluster. For each node,
+  list kernel options, security fixes and routine upgrades separately. Include the current
+  reboot flag, expected downtime and restart risks. Ask which routine upgrades to include.
 - [Stop for update approval](#approve-the-update-plan) before making changes.
   Work one node at a time. Keep `TARGET` fixed in every SSH session.
   Never downgrade. Check security updates even when the kernel is current.
@@ -148,31 +149,67 @@ apt-get -s --with-new-pkgs upgrade
 import apt
 import apt_pkg
 
+def is_security(version):
+    return any(o.origin.startswith("Ubuntu") and o.archive.endswith("-security")
+               for o in version.origins)
+
 for package in apt.Cache():
     if not package.is_installed:
         continue
+    installed = package.installed.version
     for version in package.versions:
-        if apt_pkg.version_compare(version.version, package.installed.version) <= 0:
+        if apt_pkg.version_compare(version.version, installed) <= 0:
             continue
-        if any(o.origin.startswith("Ubuntu") and o.archive.endswith("-security")
-               for o in version.origins):
-            print(package.name, package.installed.version, "->", version.version)
+        if is_security(version):
+            print("security", package.name, installed, "->", version.version)
             break
+    candidate = package.candidate
+    if candidate and apt_pkg.version_compare(candidate.version, installed) > 0:
+        if not is_security(candidate):
+            print("routine", package.name, installed, "->", candidate.version)
 PY
 ```
 
 Compare the security versions with the simulated upgrade. Report package names, installed
 and security versions, holds and any fixes APT cannot apply. Count kernel images, modules
-and metapackages only in the kernel plan. Exclude routine upgrades. Report zero pending
-security fixes only when the check succeeds and none remain. If `python3-apt` is missing,
-report the check as incomplete. Do not install tools during the preview.
+and metapackages only in the kernel plan. Report zero pending security fixes only when
+the check succeeds and none remain. If `python3-apt` is missing, report the check as
+incomplete. Do not install tools during the preview.
+
+### List routine upgrades and assess restart risks
+
+List each routine upgrade by name, installed version and candidate version, even if there
+are no security fixes. Count a version from both archives only once. If a newer routine
+candidate exists for the same package, show it as an alternative to the security version.
+Flag held or kept-back packages and leave them out of the proposed transaction.
+
+For each proposed package or group that must upgrade together, report **host reboot**
+as **expected**, **not expected** or **uncertain**. Explain why and list possible **service
+restarts** separately. Review the exact versions, release notes and simulated dependencies.
+A new kernel needs a reboot to take effect. Treat insufficient evidence as uncertain.
+An [APT simulation](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html)
+cannot guarantee the outcome because installation scripts can
+[request a reboot](https://www.debian.org/doc/debian-policy/ch-opersys.html#signaling-that-a-reboot-is-required)
+during configuration. Report any reboot already pending separately.
 
 ### Approve the update plan
 
-**Stop and wait for explicit approval.** Present the kernel and security findings separately.
-Require a common target across all nodes and report service restart risks. Ask whether to
-apply the listed updates to the named cluster, then end your turn. Do not refresh APT or
-install anything until the user agrees.
+**Stop and wait for explicit approval.** Name the cluster and ask which security fixes and
+kernel target to apply. Offer to defer all changes that could require a reboot. When
+routine upgrades are available, include this question in the same message.
+
+> Would you like to include routine upgrades now? Choose only those with no host reboot
+> expected, all eligible routine upgrades, specific packages, or none.
+
+Recommend the **no reboot expected** group. A general approval of security and kernel
+updates leaves routine upgrades deferred. If the user wants to avoid a reboot altogether,
+apply that filter to **all** groups. Defer new kernels and any change with expected or
+uncertain reboot needs, including dependencies. List deferred security fixes explicitly.
+Keep the existing boot image as the common `TARGET` when deferring a kernel upgrade.
+Flag any pre-existing reboot requirement that this selection cannot avoid.
+
+Require a common target across all nodes. End your turn and wait for the user's selection
+before refreshing APT or installing anything.
 
 ## 3. Apply updates and decide whether to reboot
 
@@ -184,7 +221,8 @@ apt-get -o APT::Update::Error-Mode=any update
 ```
 
 Stop on a failed refresh, conflicting candidates across nodes, a different kernel family
-or a newer running kernel. Get approval again if the target or planned changes differ.
+or a newer running kernel. Repeat the routine upgrade offer if new options appear.
+Get approval again if the target, selected versions, dependencies or restart risks change.
 
 ### Once per cluster
 
@@ -204,8 +242,8 @@ enter the approved release from step 2. Keep this shell open for step 4.
 read -rp 'Approved kernel release: ' TARGET
 ```
 
-1. [Apply the security fixes](#install-security-fixes) for this node. Skip the install if
-   none are pending. A package may restart a service even when the host stays online.
+1. [Install the approved packages](#install-security-fixes-and-routine-upgrades), including only
+   the routine upgrades the user selected. A package may restart a service.
 2. Check `dpkg-query -W -f='${Status}\n' "linux-image-$TARGET"`. If it reports
    `install ok installed`, skip the kernel install. [Install the kernel](#install-a-missing-kernel)
    only if absent. Stop on a partial install or any APT error.
@@ -223,6 +261,9 @@ else
   echo 'No Ubuntu reboot request'
 fi
 ```
+
+Compare the reboot request and package list with step 2. Report unexpected requests
+and follow the same approval process below. Never reboot between package groups.
 
 Require a clean package audit and `/boot/vmlinuz-$TARGET` as the boot image. Stop on any
 mismatch. Review services listed by `needrestart` separately. A service restart alone
@@ -414,10 +455,10 @@ kubectl -n vault-transit exec -it vault-transit-0 -- vault operator unseal
 Farm Vault unseals automatically. Wait for `make vault-check CLUSTER="$CLUSTER"` to pass.
 If transit reports that it is uninitialized, stop. Do not initialize it again.
 
-## Install security fixes
+## Install security fixes and routine upgrades
 
-Plain `apt upgrade` and `make upgrade-packages` include routine updates. For this runbook,
-install only reviewed Ubuntu security versions and their required dependencies.
+Keep security fixes and any approved routine upgrades in one version-pinned transaction.
+Avoid blanket `apt upgrade` or `make upgrade-packages` runs that could include deferred changes.
 
 **In SSH**, preview the node's [Ubuntu security policy](https://ubuntu.com/server/docs/how-to/software/automatic-updates/).
 Check for held packages and confirm automatic reboots are disabled.
@@ -434,25 +475,28 @@ step 2. Held packages and local exclusions can hide fixes from the dry run.
 
 For each proposed fix, run `apt-cache policy <package>` and confirm the exact version
 comes from an Ubuntu security archive such as `noble-security`. Leave kernel images,
-modules and their metapackages for the kernel step. Report unresolved fixes.
-**If no fixes remain, return to step 3 without running the next commands.**
+modules and their metapackages for the kernel step. Check each selected routine version
+with `apt-cache policy` too. Report unresolved fixes. **Skip the install only if neither
+security fixes nor routine upgrades were selected.**
 
 Enter the approved [package versions](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html)
 as space-separated `name=version` pairs. Simulate the exact transaction first.
 
 ```bash
-read -ra FIXES -p 'Security packages (name=version): '
-apt-get -s --no-remove install "${FIXES[@]}"
+read -ra PACKAGES -p 'Approved security and routine packages (name=version): '
+apt-get -s --no-remove install "${PACKAGES[@]}"
 ```
 
-Stop if you see a kernel change, downgrade, removal or unrelated package. If the plan
-matches, install the same versions. Review the prompt before confirming.
+Stop on a kernel change, downgrade, removal or unapproved package. If a dependency pulls
+in a deferred update, leave the dependent package out and simulate again. Get approval
+for any revised plan. Review the install prompt before confirming.
 
 ```bash
-apt-get --no-remove install "${FIXES[@]}"
+apt-get --no-remove install "${PACKAGES[@]}"
 ```
 
-Repeat the dry run and report any remaining security fixes. Return to step 3.
+Repeat the dry run and the step 2 package check. Report remaining security fixes and
+deferred routine upgrades separately. Return to step 3.
 
 ## Install a missing kernel
 
