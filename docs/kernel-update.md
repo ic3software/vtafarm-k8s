@@ -1,23 +1,26 @@
 # How to update the kernel on RKE2
 
-## Run with Claude or Codex
+## Run with an AI assistant
 
-Open the repository in Claude or Codex and paste this prompt. Edit the cluster and target
-first. For a manual update, [start at step 1](#1-check-the-cluster).
+Replace `<environment>` with `dev`, `staging` or `production` and send this line to your assistant.
 
 ```text
-Read docs/kernel-update.md and follow steps 1–5 for rke2-vtafarm-dev only.
-Use 6.8.0-155-generic as the target kernel.
-First inspect every node without making changes. Show me the running kernel,
-the boot image, the proposed action and expected downtime for each node.
-Wait for my approval of the plan, then carry it out one node at a time.
-After each reboot, verify recovery before continuing. Report the final results.
+Follow docs/kernel-update.md to update the kernel in <environment> only.
 ```
+
+For a manual update, [start at step 1](#1-choose-the-target).
 
 ### Agent instructions
 
-- Use live checks. The table below is a dated example. Use the requested cluster and
-  kernel throughout, including in shell commands. Never move on to another cluster.
+- Use the requested environment as `ENVIRONMENT` in step 1. If it is missing or ambiguous,
+  ask which one to use. Change only `rke2-vtafarm-$ENVIRONMENT`.
+- Start with read-only checks in steps 1 and 2. Explain the target choice. For each node,
+  report the running and installed kernels, boot image, APT candidate, proposed target,
+  action and expected downtime. Use other clusters only for read-only validation.
+- Wait for plan approval. Follow steps 3–5 one node at a time, verifying recovery after
+  each reboot. Report the final results.
+  Set `TARGET` from the approved plan in each SSH session. Never downgrade or change
+  the target midway through a rollout.
 - Skip nodes already running the target. After backups, install only if the target is
   missing. If it is installed but the boot image points elsewhere, stop and explain why.
 - Stop if the context, hostname or boot image differs from the plan, a check fails or
@@ -26,35 +29,45 @@ After each reboot, verify recovery before continuing. Report the final results.
 - If transit seals, ask the operator to [unseal it](#unseal-transit) in their own terminal.
   Never request keys in chat. Resume only after `make vault-check CLUSTER="$CLUSTER"` passes.
 
-## Example rollout on 2026-12-22
+## 1. Choose the target
 
-**Skip the install for this rollout.** All nine nodes had `6.8.0-155-generic` installed
-when checked. Dev and production still needed a reboot to start using it.
+| Updating | Which kernel should run? |
+| --- | --- |
+| Staging | The kernel offered by Ubuntu's `linux-image-virtual` package in step 2. |
+| Dev | The kernel running on every staging node after staging passes verification. |
+| Production | The same staging kernel, after dev also passes verification on that release. |
 
-| Cluster | Running kernel | What to do |
-| --- | --- | --- |
-| Staging | `6.8.0-155-generic` | Done. Leave all four nodes running. |
-| Dev | `6.8.0-149-generic` | Schedule downtime and reboot the only node. |
-| Production | `6.8.0-138-generic` | Once dev passes, reboot one node at a time. |
-
-## 1. Check the cluster
-
-**On your laptop**, open Bash in the repository root. Start with dev. For production,
-open a fresh shell and change the first line to `export CLUSTER=rke2-vtafarm-production`.
+**On your laptop**, open Bash in the repository root. Choose one cluster per shell.
 
 ```bash
-export CLUSTER=rke2-vtafarm-dev
+read -rp 'Environment (staging, dev or production): ' ENVIRONMENT
+export CLUSTER="rke2-vtafarm-$ENVIRONMENT"
 export KUBECONFIG="$PWD/stacks/03-rke2-clusters/clusters/$CLUSTER/kubeconfig.yaml"
 kubectl config current-context
 make node-check CLUSTER="$CLUSTER"
 ```
 
-Check that the context matches `$CLUSTER`. Read the **KERNEL** column even if you see
-`PASS`. All four production nodes can agree on the same old kernel.
+Check that the context matches `$CLUSTER`. A `PASS` means the nodes agree on a version.
+They could all be running an older kernel.
+
+**For dev or production**, verify the clusters that already run the proposed kernel.
+Skip this block when updating staging.
+
+```bash
+make maintenance-check CLUSTER=rke2-vtafarm-staging
+if [[ "$ENVIRONMENT" == production ]]; then
+  make maintenance-check CLUSTER=rke2-vtafarm-dev
+fi
+```
+
+Use the full release from staging's **KERNEL** column. For production, dev must show
+that same release. Stop if either required check fails or the application checks in
+step 5 have not passed on those clusters. Ignore newer APT candidates in dev or production.
 
 ## 2. Check what will boot next
 
-Pick one node. Use `control-plane-primary-1` for dev. In production, follow this order.
+Inspect every node before making changes. Dev has only `control-plane-primary-1`.
+For staging and production, use this order.
 
 | First | Second | Third | Last |
 | --- | --- | --- | --- |
@@ -79,16 +92,27 @@ echo "Running:   $(uname -r)"
 echo "Boot image: $(readlink -f /boot/vmlinuz)"
 echo "Boot ID:    $(cat /proc/sys/kernel/random/boot_id)"
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' | grep '^ii'
+apt-cache policy linux-image-virtual
+apt-cache depends linux-image-virtual
 ```
 
-The lines marked `ii` list installed kernels. Save the boot ID for step 5.
+The `ii` lines show installed kernels. Save the boot ID for step 5.
+
+**For staging**, find `Depends: linux-image-<release>` and drop the `linux-image-` prefix.
+Use the remaining release, including the suffix, as the proposed target. The `Candidate`
+field shows the package version, which can differ from the kernel release.
+
+The first check uses [cached APT metadata](https://manpages.ubuntu.com/manpages/noble/man8/apt-cache.8.html).
+After approval, run `apt-get update` on each staging node and repeat both `apt-cache`
+commands. Stop if a refresh fails or the nodes disagree. If the target changes, get the
+revised plan approved before installing or rebooting.
 
 | What you see | Next step |
 | --- | --- |
-| Running `6.8.0-155-generic` | Done. Skip this node. |
-| Running an older kernel and the path ends in `vmlinuz-6.8.0-155-generic` | Continue to step 3. |
-| Older kernel and no `ii linux-image-6.8.0-155-generic` | [Install it](#install-a-missing-kernel), then repeat this check. |
-| A newer or unexpected version | Stop and confirm the target. Never downgrade to match this example. |
+| Running the target | Skip this node. |
+| Running an older release, boot image points to the installed target | Reboot only. Continue to step 3. |
+| Running an older release, target missing | Back up in step 3, then install before draining. |
+| Newer kernel, different kernel family or unexpected boot image | Stop and investigate. Never downgrade. |
 
 ## 3. Prepare for downtime
 
@@ -100,8 +124,17 @@ The lines marked `ii` list installed kernels. Save the boot ID for step 5.
   Verify an off-node copy and access to the matching [server token](https://docs.rke2.io/datastore/backup_restore).
   `make snapshot` only backs up the management cluster.
 
-**Before each reboot**, run the [health checks](#health-checks) on your laptop.
-Then follow the instructions for your environment.
+### Before each node
+
+Run the [health checks](#health-checks) on your laptop. In the node's SSH session, enter
+the full approved release from staging. Keep this shell open for step 4.
+
+```bash
+read -rp 'Approved kernel release: ' TARGET
+```
+
+If the target is missing, [install it](#install-a-missing-kernel) now. Otherwise skip APT.
+Confirm `readlink -f /boot/vmlinuz` points to `/boot/vmlinuz-$TARGET` before continuing.
 
 ### Dev
 
@@ -136,7 +169,7 @@ snapshot. Check that the kernel and its startup files are present.
 
 ```bash
 hostname -s
-TARGET=6.8.0-155-generic
+: "${TARGET:?Set the approved release in step 3}"
 test -s "/boot/vmlinuz-$TARGET" && test -s "/boot/initrd.img-$TARGET" &&
   test -d "/lib/modules/$TARGET" && echo 'Boot files present'
 grep -h '^GRUB_DEFAULT=' /etc/default/grub /etc/default/grub.d/*.cfg
@@ -144,13 +177,8 @@ grub-editenv list | awk '/^(next_entry|saved_entry)=/'
 grep -m1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg | awk '{print $2}'
 ```
 
-After the hostname, expect exactly these three lines. Stop if they differ.
-
-```text
-Boot files present
-GRUB_DEFAULT=0
-/boot/vmlinuz-6.8.0-155-generic
-```
+Expect `Boot files present`, `GRUB_DEFAULT=0` and the path `/boot/vmlinuz-$TARGET`
+with the approved release. Stop if anything differs or a saved boot override appears.
 
 Enter the full node name from your laptop to confirm the reboot.
 
@@ -174,7 +202,7 @@ cat /proc/sys/kernel/random/boot_id
 test ! -f /run/reboot-required && echo 'No reboot pending'
 ```
 
-Expect `6.8.0-155-generic`, a **different boot ID** and `No reboot pending`.
+Expect the approved release, a **different boot ID** and `No reboot pending`.
 If the server fails to boot, use the Hetzner console to select the previous kernel in
 GRUB's advanced options. Stop the rollout.
 
@@ -190,7 +218,8 @@ Confirm the same kernel and repeat the [health checks](#health-checks).
 **Only if you drained this node**, run `kubectl uncordon "$NODE"`.
 
 Check the API's `/health` endpoint for HTTP 200 and open an existing tenant. Resume dev
-traffic and jobs once both work. For production, return to step 2 for the next node.
+traffic and jobs once both work. For staging or production, repeat steps 2–5 for the next
+node using the same approved release.
 
 **After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
 `PASS` and the target kernel on every row. Mixed versions are normal between reboots.
@@ -238,16 +267,19 @@ These Ubuntu hosts use `linux-image-virtual`. In SSH, preview the change first.
 df -h / /boot
 apt-get update
 apt-cache depends linux-image-virtual
-apt-get -s --no-remove install linux-image-virtual
+apt-get -s --no-remove install linux-image-virtual "linux-image-${TARGET:?}"
 ```
 
-Check free space and confirm the dependency is exactly `linux-image-6.8.0-155-generic`
-for this rollout. Stop if the simulation proposes another release or unrelated changes.
-If the plan matches, install the kernel and return to step 2. Keep the old kernel for recovery.
+Check free space and require the dependency to match `linux-image-$TARGET` exactly.
+Stop if the refresh fails, the target is unavailable or the simulation proposes a different
+release or unrelated changes. Keep the old kernel for recovery.
 
 ```bash
-apt-get --no-remove install linux-image-virtual
+apt-get --no-remove install linux-image-virtual "linux-image-${TARGET:?}"
+dpkg-query -W -f='${Status}\n' "linux-image-$TARGET"
 ```
+
+Require `install ok installed` and return to step 3 to verify the boot image.
 
 ## If the drain stalls
 
