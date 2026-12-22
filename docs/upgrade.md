@@ -181,9 +181,9 @@ kubectl -n cattle-system describe certificate tls-rancher-ingress | tail -20
 
 ## 4. Operating system
 
-For a kernel-only change or a pending reboot on a downstream cluster, follow the
-[manual RKE2 kernel update](kernel-update.md). It covers single-node dev downtime and
-rolling reboots with Longhorn and Vault.
+For Ubuntu security fixes and kernel maintenance on a downstream cluster, follow the
+[RKE2 security and kernel runbook](kernel-update.md). It checks whether each node needs
+a reboot and covers single-node dev without a drain.
 
 Two different jobs: patching the Ubuntu you are on, and moving to the next Ubuntu.
 
@@ -198,13 +198,13 @@ update never reboots two etcd members at once. Per node:
 3. only if `/var/run/reboot-required` now exists: drain, reboot, wait for `Ready`, re-check
    etcd health, uncordon
 
-A month of userspace-only fixes therefore costs no downtime at all; a kernel fix costs one
-rolling reboot.
+This target includes routine upgrades. Packages can restart services even if the host
+stays online. Use the manual runbook above for security fixes or single-node dev.
 
 #### Procedure
 
 ```bash
-make upgrade-packages-check                             # read-only: pending updates per node
+make upgrade-packages-check                             # refresh APT indexes and preview updates
 make snapshot
 make upgrade-packages                                   # stack 01, the k3s control plane
 make upgrade-packages CLUSTER=rke2-vtafarm-production   # one downstream RKE2 cluster

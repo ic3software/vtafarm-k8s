@@ -1,11 +1,15 @@
-# How to update the kernel on RKE2
+# Ubuntu security and kernel updates on RKE2
+
+Apply security fixes and the approved kernel in one maintenance window. **Decide whether
+to reboot after both checks.** If the target is running and Ubuntu has no reboot request,
+leave the node in service. An APT index refresh alone never calls for a reboot.
 
 ## Run with an AI assistant
 
 Replace `<environment>` with `dev`, `staging` or `production` and send this line to your assistant.
 
 ```text
-Follow docs/kernel-update.md to update the kernel in <environment> only.
+Follow docs/kernel-update.md to apply security and kernel updates in <environment> only.
 ```
 
 For a manual update, [start at step 1](#1-choose-the-target).
@@ -14,15 +18,13 @@ For a manual update, [start at step 1](#1-choose-the-target).
 
 - Use the requested environment as `ENVIRONMENT` in step 1. If it is missing or ambiguous,
   ask which one to use. Change only `rke2-vtafarm-$ENVIRONMENT`.
-- Start with read-only checks in steps 1 and 2. Explain the target choice. For each node,
-  report the running and installed kernels, boot image, APT candidate, proposed target,
-  action and expected downtime. Use other clusters only for read-only validation.
-- Wait for plan approval. Follow steps 3–5 one node at a time, verifying recovery after
-  each reboot. Report the final results.
-  Set `TARGET` from the approved plan in each SSH session. Never downgrade or change
-  the target midway through a rollout.
-- Skip nodes already running the target. After backups, install only if the target is
-  missing. If it is installed but the boot image points elsewhere, stop and explain why.
+- Start read-only. Report each node's pending security fixes, running and installed kernels,
+  boot image, APT candidate, proposed target, reboot flag and expected downtime.
+  Use other clusters only for read-only validation.
+- Wait for plan approval. Work one node at a time. Keep `TARGET` fixed in every SSH session.
+  Never downgrade. Check security updates even when the kernel is current.
+- Reboot at most once per node, only when step 3 requires it. Report packages applied or
+  deferred, the final kernel, the reboot decision and health checks for each node.
 - Stop if the context, hostname or boot image differs from the plan, a check fails or
   a drain stalls. Report the affected node and its cordon status. Never bypass disruption
   budgets. Get explicit approval before deleting `emptyDir` data.
@@ -64,7 +66,7 @@ Use the full release from staging's **KERNEL** column. For production, dev must 
 that same release. Stop if either required check fails or the application checks in
 step 5 have not passed on those clusters. Ignore newer APT candidates in dev or production.
 
-## 2. Check what will boot next
+## 2. Preview changes without installing anything
 
 Inspect every node before making changes. Dev has only `control-plane-primary-1`.
 For staging and production, use this order.
@@ -94,27 +96,33 @@ echo "Boot ID:    $(cat /proc/sys/kernel/random/boot_id)"
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' | grep '^ii'
 apt-cache policy linux-image-virtual
 apt-cache depends linux-image-virtual
+apt-get -s --with-new-pkgs upgrade
+if test -f /run/reboot-required; then
+  echo 'Reboot already pending'
+  test ! -f /run/reboot-required.pkgs || cat /run/reboot-required.pkgs
+fi
 ```
 
-The `ii` lines show installed kernels. Save the boot ID for step 5.
+The `ii` lines show installed kernels. Save the boot ID for step 5. The simulation lists
+**all** upgrades. Look for `-security` on `Inst` lines as a first estimate. The
+[cached APT index](https://manpages.ubuntu.com/manpages/noble/man8/apt-cache.8.html)
+can be stale. Record any reboot request even when there are no pending packages.
 
 **For staging**, find `Depends: linux-image-<release>` and drop the `linux-image-` prefix.
 Use the remaining release, including the suffix, as the proposed target. The `Candidate`
 field shows the package version, which can differ from the kernel release.
 
-The first check uses [cached APT metadata](https://manpages.ubuntu.com/manpages/noble/man8/apt-cache.8.html).
-After approval, run `apt-get update` on each staging node and repeat both `apt-cache`
-commands. Stop if a refresh fails or the nodes disagree. If the target changes, get the
-revised plan approved before installing or rebooting.
+## 3. Apply updates and decide whether to reboot
 
-| What you see | Next step |
-| --- | --- |
-| Running the target | Skip this node. |
-| Running an older release, boot image points to the installed target | Reboot only. Continue to step 3. |
-| Running an older release, target missing | Back up in step 3, then install before draining. |
-| Newer kernel, different kernel family or unexpected boot image | Stop and investigate. Never downgrade. |
+**After approval**, refresh the index over SSH on each node and repeat the preview in
+step 2. Finish this comparison across the cluster before installing any packages.
 
-## 3. Prepare for downtime
+```bash
+apt-get -o APT::Update::Error-Mode=any update
+```
+
+Stop on a failed refresh, conflicting staging candidates, a different kernel family
+or a newer running kernel. Get approval again if the target or planned changes differ.
 
 ### Once per cluster
 
@@ -124,22 +132,55 @@ revised plan approved before installing or rebooting.
   Verify an off-node copy and access to the matching [server token](https://docs.rke2.io/datastore/backup_restore).
   `make snapshot` only backs up the management cluster.
 
-### Before each node
+### Update one node
 
-Run the [health checks](#health-checks) on your laptop. In the node's SSH session, enter
-the full approved release from staging. Keep this shell open for step 4.
+Run the [health checks](#health-checks) on your laptop. In the node's Bash SSH session,
+enter the approved release from steps 1 and 2. Keep this shell open for step 4.
 
 ```bash
 read -rp 'Approved kernel release: ' TARGET
 ```
 
-If the target is missing, [install it](#install-a-missing-kernel) now. Otherwise skip APT.
-Confirm `readlink -f /boot/vmlinuz` points to `/boot/vmlinuz-$TARGET` before continuing.
+1. [Apply the security fixes](#install-security-fixes) for this node. Skip the install if
+   none are pending. A package may restart a service even when the host stays online.
+2. Check `dpkg-query -W -f='${Status}\n' "linux-image-$TARGET"`. If it reports
+   `install ok installed`, skip the kernel install. [Install the kernel](#install-a-missing-kernel)
+   only if absent. Stop on a partial install or any APT error.
+3. Run the following checks **even if nothing was installed**.
+
+```bash
+dpkg --audit
+needrestart -r l
+echo "Running: $(uname -r)"
+echo "Boot image: $(readlink -f /boot/vmlinuz)"
+if test -f /run/reboot-required; then
+  echo 'Ubuntu requests a reboot'
+  test ! -f /run/reboot-required.pkgs || cat /run/reboot-required.pkgs
+else
+  echo 'No Ubuntu reboot request'
+fi
+```
+
+Require a clean package audit and `/boot/vmlinuz-$TARGET` as the boot image. Stop on any
+mismatch. Review services listed by `needrestart` separately. A service restart alone
+does not require rebooting the host.
+
+| Running kernel | `/run/reboot-required` | Action |
+| --- | --- | --- |
+| Approved target | Absent | **No reboot.** Skip drain, cordon and step 4. [Verify services](#verify-services). |
+| Approved target | Present | Ubuntu requests a reboot. Follow step 4 once. |
+| Older than the approved boot target | Either | Follow step 4 once to activate the new kernel. |
+
+If a reboot falls outside the approved window, report it as pending and stop before
+draining. Never clear the marker manually.
+
+## 4. Reboot only when required
 
 ### Dev
 
 Pause traffic and background jobs. The whole cluster will be offline. **Skip the drain**
-and leave the node schedulable. There is nowhere else to move the pods. Go to step 4.
+and leave the node schedulable. There is nowhere else to move the pods.
+Go straight to [reboot the selected node](#reboot-the-selected-node).
 
 ### Production or staging
 
@@ -162,7 +203,7 @@ kubectl drain "$NODE" --ignore-daemonsets --timeout=30m
 volumes may take time to move. If the drain stalls, [check the cause](#if-the-drain-stalls).
 Repeat the [health checks](#health-checks) before rebooting.
 
-## 4. Reboot the selected node
+### Reboot the selected node
 
 **Back in SSH**, confirm the hostname again, especially if you switched servers for the
 snapshot. Check that the kernel and its startup files are present.
@@ -184,17 +225,22 @@ Enter the full node name from your laptop to confirm the reboot.
 
 ```bash
 read -rp 'Full node name to reboot: ' CONFIRM_NODE
-if [[ -n "$CONFIRM_NODE" && "$CONFIRM_NODE" == "$(hostname -s)" &&
-      "$(readlink -f /boot/vmlinuz)" == "/boot/vmlinuz-$TARGET" ]]; then
+RUNNING=$(uname -r)
+if [[ -n "$TARGET" && -n "$RUNNING" && -n "$CONFIRM_NODE" &&
+      "$CONFIRM_NODE" == "$(hostname -s)" &&
+      "$(readlink -f /boot/vmlinuz)" == "/boot/vmlinuz-$TARGET" &&
+      ( -f /run/reboot-required || "$RUNNING" != "$TARGET" ) ]] &&
+   dpkg --compare-versions "$RUNNING" le "$TARGET"; then
   systemctl reboot
 else
-  echo 'Stopped. Check the hostname and kernel again.'
+  echo 'Stopped. Recheck the host, boot image and reboot requirement.'
 fi
 ```
 
 ## 5. Verify before moving on
 
-SSH will disconnect. Reconnect to the same node and run these commands.
+**If you rebooted**, reconnect to the same node and run these commands. Otherwise
+go straight to [verify services](#verify-services).
 
 ```bash
 uname -r
@@ -206,6 +252,8 @@ Expect the approved release, a **different boot ID** and `No reboot pending`.
 If the server fails to boot, use the Hetzner console to select the previous kernel in
 GRUB's advanced options. Stop the rollout.
 
+### Verify services
+
 **On your laptop**, wait for the node. After a dev reboot or any transit restart,
 [check and unseal transit](#unseal-transit) before waiting for farm Vault to recover.
 
@@ -214,12 +262,12 @@ kubectl wait --for=condition=Ready "node/$NODE" --timeout=15m
 kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}{"\n"}'
 ```
 
-Confirm the same kernel and repeat the [health checks](#health-checks).
+Confirm the approved kernel and repeat the [health checks](#health-checks).
 **Only if you drained this node**, run `kubectl uncordon "$NODE"`.
 
-Check the API's `/health` endpoint for HTTP 200 and open an existing tenant. Resume dev
-traffic and jobs once both work. For staging or production, repeat steps 2–5 for the next
-node using the same approved release.
+Check the API's `/health` endpoint for HTTP 200 and open an existing tenant. If you paused
+dev traffic and jobs, resume them once both work. Review any services still using old
+libraries and report deferred fixes. Continue with the next node using the same target.
 
 **After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
 `PASS` and the target kernel on every row. Mixed versions are normal between reboots.
@@ -258,6 +306,46 @@ kubectl -n vault-transit exec -it vault-transit-0 -- vault operator unseal
 Farm Vault unseals automatically. Wait for `make vault-check CLUSTER="$CLUSTER"` to pass.
 If transit reports that it is uninitialized, stop. Do not initialize it again.
 
+## Install security fixes
+
+Plain `apt upgrade` and `make upgrade-packages` include routine updates. For this runbook,
+install only reviewed Ubuntu security versions and their required dependencies.
+
+**In SSH**, preview the node's [Ubuntu security policy](https://ubuntu.com/server/docs/how-to/software/automatic-updates/).
+Check for held packages and confirm automatic reboots are disabled.
+
+```bash
+apt-mark showhold
+apt-config dump | grep -E '^Unattended-Upgrade::(Allowed-Origins|Origins-Pattern|Automatic-Reboot)'
+unattended-upgrade --dry-run --verbose
+```
+
+Ubuntu defaults to automatic reboot off when `Automatic-Reboot` is unset. Stop if enabled.
+Wait for active APT jobs to finish. Cross-check the dry run with the refreshed preview in
+step 2. Held packages and local exclusions can hide fixes from the dry run.
+
+For each proposed fix, run `apt-cache policy <package>` and confirm the exact version
+comes from an Ubuntu security archive such as `noble-security`. Leave kernel images,
+modules and their metapackages for the kernel step. Report unresolved fixes.
+**If no fixes remain, return to step 3 without running the next commands.**
+
+Enter the approved [package versions](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html)
+as space-separated `name=version` pairs. Simulate the exact transaction first.
+
+```bash
+read -ra FIXES -p 'Security packages (name=version): '
+apt-get -s --no-remove install "${FIXES[@]}"
+```
+
+Stop if you see a kernel change, downgrade, removal or unrelated package. If the plan
+matches, install the same versions. Review the prompt before confirming.
+
+```bash
+apt-get --no-remove install "${FIXES[@]}"
+```
+
+Repeat the dry run and report any remaining security fixes. Return to step 3.
+
 ## Install a missing kernel
 
 **Only use this section if step 2 shows an older kernel and the target is absent.**
@@ -265,7 +353,6 @@ These Ubuntu hosts use `linux-image-virtual`. In SSH, preview the change first.
 
 ```bash
 df -h / /boot
-apt-get update
 apt-cache depends linux-image-virtual
 apt-get -s --no-remove install linux-image-virtual "linux-image-${TARGET:?}"
 ```
