@@ -12,6 +12,10 @@ Replace `<environment>` with `dev`, `staging` or `production` and send this line
 Follow docs/kernel-update.md to apply security and kernel updates in <environment> only.
 ```
 
+**You decide when to update and when to reboot.** The assistant must ask before applying
+updates, then ask separately for each node that needs a reboot. Approving updates never
+authorizes a drain or reboot.
+
 For a manual update, [start at step 1](#1-choose-the-target).
 
 ### Agent instructions
@@ -21,10 +25,14 @@ For a manual update, [start at step 1](#1-choose-the-target).
 - Start read-only. Report each node's pending security fixes, running and installed kernels,
   boot image, APT candidate, proposed target, reboot flag and expected downtime.
   Use other clusters only for read-only validation.
-- Wait for plan approval. Work one node at a time. Keep `TARGET` fixed in every SSH session.
+- [Stop for update approval](#approve-the-update-plan) before making changes.
+  Work one node at a time. Keep `TARGET` fixed in every SSH session.
   Never downgrade. Check security updates even when the kernel is current.
-- Reboot at most once per node, only when step 3 requires it. Report packages applied or
-  deferred, the final kernel, the reboot decision and health checks for each node.
+- If step 3 calls for a reboot, [stop for node approval](#approve-the-outage-for-one-node)
+  before pausing traffic, stopping jobs, cordoning, draining or rebooting. Wait for the
+  user's explicit reply in chat. A maintenance window alone grants no permission.
+- Report packages applied or deferred, the final kernel, the reboot decision and health
+  checks for each node.
 - Stop if the context, hostname or boot image differs from the plan, a check fails or
   a drain stalls. Report the affected node and its cordon status. Never bypass disruption
   budgets. Get explicit approval before deleting `emptyDir` data.
@@ -112,10 +120,16 @@ can be stale. Record any reboot request even when there are no pending packages.
 Use the remaining release, including the suffix, as the proposed target. The `Candidate`
 field shows the package version, which can differ from the kernel release.
 
+### Approve the update plan
+
+**Stop and wait for explicit approval.** Present the read-only findings, planned packages,
+target kernel and service restart risks. Ask whether to apply these updates to the named
+cluster, then end your turn. Do not refresh APT or install anything until the user agrees.
+
 ## 3. Apply updates and decide whether to reboot
 
-**After approval**, refresh the index over SSH on each node and repeat the preview in
-step 2. Finish this comparison across the cluster before installing any packages.
+**After approval**, refresh the index over SSH on each node and rerun the preview commands
+from step 2. Finish this comparison across the cluster before installing any packages.
 
 ```bash
 apt-get -o APT::Update::Error-Mode=any update
@@ -168,32 +182,55 @@ does not require rebooting the host.
 | Running kernel | `/run/reboot-required` | Action |
 | --- | --- | --- |
 | Approved target | Absent | **No reboot.** Skip drain, cordon and step 4. [Verify services](#verify-services). |
-| Approved target | Present | Ubuntu requests a reboot. Follow step 4 once. |
-| Older than the approved boot target | Either | Follow step 4 once to activate the new kernel. |
+| Approved target | Present | Report Ubuntu's reboot request. Stop for approval in step 4. |
+| Older than the approved boot target | Either | Report the pending kernel change. Stop for approval in step 4. |
 
 If a reboot falls outside the approved window, report it as pending and stop before
 draining. Never clear the marker manually.
 
-## 4. Reboot only when required
+## 4. Get approval before any disruption
 
-### Dev
-
-Pause traffic and background jobs. The whole cluster will be offline. **Skip the drain**
-and leave the node schedulable. There is nowhere else to move the pods.
-Go straight to [reboot the selected node](#reboot-the-selected-node).
-
-### Production or staging
-
-**On your laptop**, check which pods will move. If this node hosts `vault-transit-0`,
-be ready to [unseal transit](#unseal-transit) as soon as it restarts on another node.
+**Read-only checks first.** On your laptop, identify the workloads on the selected node.
+Draining can interrupt service before the host reboots.
 
 ```bash
 kubectl get pods -A --field-selector "spec.nodeName=$NODE"
 kubectl get pdb -A
 ```
 
+### Approve the outage for one node
+
+**Stop here.** Never combine package installation and drain or reboot in one command or
+background job. Report the cluster, full node name, reason for reboot, affected workloads,
+Vault and Longhorn impact, and expected downtime. State what is uncertain.
+
+| Environment | What the user must approve |
+| --- | --- |
+| Dev | Pause traffic and jobs, then reboot the only node. The whole cluster will be offline. |
+| Staging or production | Cordon, drain and reboot this node. Pods may be unavailable while they move. |
+
+Ask the user to **proceed now** or **defer** for this node. **End your turn and wait for
+an explicit reply in chat.**
+
+Until the user approves those actions for this node, **leave traffic, jobs and scheduling
+unchanged**. If the user defers, declines or gives an unclear answer, report the pending
+reboot and stop the rollout. Do not move to the next node. Never treat silence, the update
+plan or a shell prompt as approval.
+
+Approval covers one reboot of this node only. Recheck health and the reboot reason before
+proceeding. If the impact changes, ask again. If the reboot is no longer needed, skip to
+[verify services](#verify-services).
+
+### Dev
+
+After approval, pause traffic and background jobs. **Skip the drain** and leave the node
+schedulable. Go straight to [reboot the selected node](#reboot-the-selected-node).
+
+### Production or staging
+
 Confirm the other nodes have space for the pods and Longhorn replicas. If a farm Vault pod
-will move, its budget must allow an eviction. Then drain just this node.
+will move, its budget must allow an eviction. If this node hosts `vault-transit-0`, be ready
+to [unseal transit](#unseal-transit) after it moves. Drain only the approved node.
 
 ```bash
 kubectl drain "$NODE" --ignore-daemonsets --timeout=30m
@@ -221,7 +258,8 @@ grep -m1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg | awk '{print $2
 Expect `Boot files present`, `GRUB_DEFAULT=0` and the path `/boot/vmlinuz-$TARGET`
 with the approved release. Stop if anything differs or a saved boot override appears.
 
-Enter the full node name from your laptop to confirm the reboot.
+Check that the user approved this exact node in step 4. Enter its full name from your
+laptop to guard against rebooting the wrong host.
 
 ```bash
 read -rp 'Full node name to reboot: ' CONFIRM_NODE
@@ -268,6 +306,7 @@ Confirm the approved kernel and repeat the [health checks](#health-checks).
 Check the API's `/health` endpoint for HTTP 200 and open an existing tenant. If you paused
 dev traffic and jobs, resume them once both work. Review any services still using old
 libraries and report deferred fixes. Continue with the next node using the same target.
+Repeat the approval in step 4 for every node that needs a reboot.
 
 **After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
 `PASS` and the target kernel on every row. Mixed versions are normal between reboots.
