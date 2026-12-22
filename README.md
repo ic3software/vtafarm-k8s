@@ -611,6 +611,7 @@ and [troubleshooting](docs/troubleshooting.md#rke2-kubectl-returns-unauthorized)
 | [docs/backup-restore.md](docs/backup-restore.md) | disaster recovery, four failure scenarios, and a drill |
 | [docs/cluster-migration.md](docs/cluster-migration.md) | moving a live farm — database, Vault and tenants — onto a new cluster |
 | [docs/upgrade.md](docs/upgrade.md) | how to upgrade k3s, Rancher, cert-manager, the OS, a vtafarm release and the providers |
+| [docs/kernel-update.md](docs/kernel-update.md) | manual Ubuntu kernel installation and reboots on single-node and multi-node RKE2 clusters |
 | [docs/vault.md](docs/vault.md) | Vault init, unseal, bootstrap, the isolation model and day-2 tasks |
 | [docs/vault-upgrade.md](docs/vault-upgrade.md) | how to upgrade both Vaults and drain a node |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | read this first when something is stuck |

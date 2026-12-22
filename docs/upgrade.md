@@ -181,6 +181,10 @@ kubectl -n cattle-system describe certificate tls-rancher-ingress | tail -20
 
 ## 4. Operating system
 
+For a kernel-only change or a pending reboot on a downstream cluster, follow the
+[manual RKE2 kernel update](kernel-update.md). It covers single-node dev downtime and
+rolling reboots with Longhorn and Vault.
+
 Two different jobs: patching the Ubuntu you are on, and moving to the next Ubuntu.
 
 ### Routine package updates
