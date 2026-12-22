@@ -16,15 +16,17 @@ Follow docs/kernel-update.md to apply security and kernel updates in <environmen
 updates, then ask separately for each node that needs a reboot. Approving updates never
 authorizes a drain or reboot.
 
-For a manual update, [start at step 1](#1-choose-the-target).
+For a manual update, [start at step 1](#1-compare-running-kernels-in-one-cluster).
 
 ### Agent instructions
 
 - Use the requested environment as `ENVIRONMENT` in step 1. If it is missing or ambiguous,
-  ask which one to use. Change only `rke2-vtafarm-$ENVIRONMENT`.
-- Start read-only. Report each node's pending security fixes, running and installed kernels,
-  boot image, APT candidate, proposed target, reboot flag and expected downtime.
-  Use other clusters only for read-only validation.
+  ask which one to use. **Read and change only `rke2-vtafarm-$ENVIRONMENT`.** This includes
+  kubeconfigs, state, SSH, backups and application checks. Never query another environment,
+  even for read-only validation. Keep this scope when following linked instructions.
+- Start read-only. Compare running kernels within the selected cluster, then report kernel
+  options and security fixes separately for every node. Include the reboot flag and
+  expected downtime.
 - [Stop for update approval](#approve-the-update-plan) before making changes.
   Work one node at a time. Keep `TARGET` fixed in every SSH session.
   Never downgrade. Check security updates even when the kernel is current.
@@ -39,40 +41,24 @@ For a manual update, [start at step 1](#1-choose-the-target).
 - If transit seals, ask the operator to [unseal it](#unseal-transit) in their own terminal.
   Never request keys in chat. Resume only after `make vault-check CLUSTER="$CLUSTER"` passes.
 
-## 1. Choose the target
+## 1. Compare running kernels in one cluster
 
-| Updating | Which kernel should run? |
-| --- | --- |
-| Staging | The kernel offered by Ubuntu's `linux-image-virtual` package in step 2. |
-| Dev | The kernel running on every staging node after staging passes verification. |
-| Production | The same staging kernel, after dev also passes verification on that release. |
-
-**On your laptop**, open Bash in the repository root. Choose one cluster per shell.
+**On your laptop**, open Bash in the repository root. Use one cluster per shell.
+For an assisted run, set `ENVIRONMENT` from the request and skip the prompt.
 
 ```bash
 read -rp 'Environment (staging, dev or production): ' ENVIRONMENT
+case "$ENVIRONMENT" in dev|staging|production) ;; *) echo 'Invalid environment'; exit 1 ;; esac
 export CLUSTER="rke2-vtafarm-$ENVIRONMENT"
 export KUBECONFIG="$PWD/stacks/03-rke2-clusters/clusters/$CLUSTER/kubeconfig.yaml"
-kubectl config current-context
-make node-check CLUSTER="$CLUSTER"
+[[ "$(kubectl config current-context)" == "$CLUSTER" ]] || { echo 'Check the context'; exit 1; }
+make node-check CLUSTER="$CLUSTER" || exit 1
 ```
 
-Check that the context matches `$CLUSTER`. A `PASS` means the nodes agree on a version.
-They could all be running an older kernel.
-
-**For dev or production**, verify the clusters that already run the proposed kernel.
-Skip this block when updating staging.
-
-```bash
-make maintenance-check CLUSTER=rke2-vtafarm-staging
-if [[ "$ENVIRONMENT" == production ]]; then
-  make maintenance-check CLUSTER=rke2-vtafarm-dev
-fi
-```
-
-Use the full release from staging's **KERNEL** column. For production, dev must show
-that same release. Stop if either required check fails or the application checks in
-step 5 have not passed on those clusters. Ignore newer APT candidates in dev or production.
+Report the **KERNEL** column for each node and whether all releases match. A single node
+passes the comparison by itself. A `PASS` also requires Ready, schedulable nodes. If the
+check fails, report the differences and stop. Matching kernels can still be out of date.
+Use only this cluster's APT data in step 2. No other cluster or release report is required.
 
 ## 2. Preview changes without installing anything
 
@@ -94,37 +80,99 @@ make outputs-rke2 CLUSTER="$CLUSTER"
 ```
 
 **In a second terminal**, replace `<public_ip>` in `ssh root@<public_ip>` with that address.
-Check that `hostname -s` matches the full node name on your laptop.
+If the node uses a non-default identity, use `ssh -i "$SSH_KEY" root@<public_ip>` with
+the local key configured for this node. Verify the host key on first use. Stop if
+`hostname -s` differs from the full node name on your laptop.
 
 ```bash
 hostname -s
+```
+
+### Check kernel versions and upgrade options
+
+After confirming the hostname, run these read-only checks on the node.
+
+```bash
 echo "Running:   $(uname -r)"
 echo "Boot image: $(readlink -f /boot/vmlinuz)"
 echo "Boot ID:    $(cat /proc/sys/kernel/random/boot_id)"
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' | grep '^ii'
 apt-cache policy linux-image-virtual
 apt-cache depends linux-image-virtual
-apt-get -s --with-new-pkgs upgrade
+apt-cache show linux-image-virtual | awk '
+  /^Version: / {version = $2}
+  /^Depends: linux-image-[0-9]/ {sub(/^linux-image-/, "", $2); sub(/,$/, "", $2); print version, $2}'
 if test -f /run/reboot-required; then
   echo 'Reboot already pending'
   test ! -f /run/reboot-required.pkgs || cat /run/reboot-required.pkgs
+else
+  echo 'No Ubuntu reboot request'
 fi
 ```
 
-The `ii` lines show installed kernels. Save the boot ID for step 5. The simulation lists
-**all** upgrades. Look for `-security` on `Inst` lines as a first estimate. The
-[cached APT index](https://manpages.ubuntu.com/manpages/noble/man8/apt-cache.8.html)
-can be stale. Record any reboot request even when there are no pending packages.
+Save the boot ID for step 5. Report the running kernel, installed images (`ii`), boot image
+and reboot request. List the available `linux-image-virtual` package versions alongside
+their full kernel releases. The APT `Candidate` is a package version. Its `Depends` line
+identifies the proposed kernel release after removing the `linux-image-` prefix.
 
-**For staging**, find `Depends: linux-image-<release>` and drop the `linux-image-` prefix.
-Use the remaining release, including the suffix, as the proposed target. The `Candidate`
-field shows the package version, which can differ from the kernel release.
+Compare the releases with the running kernel using `dpkg --compare-versions`. List newer
+releases in the same kernel family and mark the APT candidate. Older versions in the
+cache are recovery options only. If the candidate is newer and missing, simulate its
+installation to check availability and dependencies.
+
+```bash
+read -rp 'Candidate kernel release (including suffix): ' CANDIDATE
+apt-get -s --no-remove install linux-image-virtual "linux-image-${CANDIDATE:?}"
+```
+
+Report the result per node. Flag any removal, downgrade, unrelated package or release
+mismatch as a blocker. **Do not install anything.**
+
+| Kernel state | Proposed action |
+| --- | --- |
+| Running the candidate | Skip kernel installation. |
+| Newer candidate installed and selected for boot | Skip installation. A reboot is pending. |
+| Newer candidate absent and simulation succeeds | List the exact release and packages to install. |
+| No usable candidate or inconsistent boot files | Report the blocker and stop before changes. |
+
+### Check security updates separately
+
+Run this check on every node even when no kernel upgrade is available. Both previews use
+the [cached APT index](https://manpages.ubuntu.com/manpages/noble/man8/apt-cache.8.html)
+and can change after a refresh. A security version may also appear in `-updates`.
+
+```bash
+apt-mark showhold
+apt-get -s --with-new-pkgs upgrade
+/usr/bin/python3 - <<'PY'
+import apt
+import apt_pkg
+
+for package in apt.Cache():
+    if not package.is_installed:
+        continue
+    for version in package.versions:
+        if apt_pkg.version_compare(version.version, package.installed.version) <= 0:
+            continue
+        if any(o.origin.startswith("Ubuntu") and o.archive.endswith("-security")
+               for o in version.origins):
+            print(package.name, package.installed.version, "->", version.version)
+            break
+PY
+```
+
+Compare the security versions with the simulated upgrade. Report package names, installed
+and security versions, holds and any fixes APT cannot apply. Count kernel images, modules
+and metapackages only in the kernel plan. Exclude routine upgrades. Report zero pending
+security fixes only when the check succeeds and none remain. If `python3-apt` is missing,
+report the check as incomplete. Do not install tools during the preview.
 
 ### Approve the update plan
 
-**Stop and wait for explicit approval.** Present the read-only findings, planned packages,
-target kernel and service restart risks. Ask whether to apply these updates to the named
-cluster, then end your turn. Do not refresh APT or install anything until the user agrees.
+**Stop and wait for explicit approval.** Present the kernel and security findings separately.
+Require a common target across all nodes and report service restart risks. Ask whether to
+apply the listed updates to the named cluster, then end your turn. Do not refresh APT or
+install anything until the user agrees.
 
 ## 3. Apply updates and decide whether to reboot
 
@@ -135,13 +183,14 @@ from step 2. Finish this comparison across the cluster before installing any pac
 apt-get -o APT::Update::Error-Mode=any update
 ```
 
-Stop on a failed refresh, conflicting staging candidates, a different kernel family
+Stop on a failed refresh, conflicting candidates across nodes, a different kernel family
 or a newer running kernel. Get approval again if the target or planned changes differ.
 
 ### Once per cluster
 
 - Confirm recent Longhorn and application backups.
-- Take a [Vault snapshot](vault-upgrade.md#before-you-start). Have three transit shares ready.
+- Take a [Vault snapshot](vault-upgrade.md#before-you-start) of the selected farm. Keep the
+  current context and skip the example cluster selection. Have three transit shares ready.
 - On a **control-plane server**, run `rke2 etcd-snapshot save`, then `rke2 etcd-snapshot ls`.
   Verify an off-node copy and access to the matching [server token](https://docs.rke2.io/datastore/backup_restore).
   `make snapshot` only backs up the management cluster.
@@ -149,7 +198,7 @@ or a newer running kernel. Get approval again if the target or planned changes d
 ### Update one node
 
 Run the [health checks](#health-checks) on your laptop. In the node's Bash SSH session,
-enter the approved release from steps 1 and 2. Keep this shell open for step 4.
+enter the approved release from step 2. Keep this shell open for step 4.
 
 ```bash
 read -rp 'Approved kernel release: ' TARGET
@@ -303,9 +352,11 @@ kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}{"\n"}'
 Confirm the approved kernel and repeat the [health checks](#health-checks).
 **Only if you drained this node**, run `kubectl uncordon "$NODE"`.
 
-Check the API's `/health` endpoint for HTTP 200 and open an existing tenant. If you paused
-dev traffic and jobs, resume them once both work. Review any services still using old
-libraries and report deferred fixes. Continue with the next node using the same target.
+Check the selected environment's API `/health` and an existing VTA tenant's `/readyz`
+through its ingress. Require HTTP 200 from both. The tenant's root path can return an
+[empty 404](cluster-migration.md#9-common-problems). If you paused dev traffic and jobs,
+resume them once both work. Review any services still using old libraries and report
+deferred fixes. Continue with the next node using the same target.
 Repeat the approval in step 4 for every node that needs a reboot.
 
 **After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
