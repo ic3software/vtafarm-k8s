@@ -1,16 +1,27 @@
-# Ubuntu security and kernel updates on RKE2
+# Ubuntu package and kernel updates on RKE2 and Rancher hosts
 
-Review security fixes, kernel changes and optional routine upgrades together. Finish all
-approved updates on each node before deciding whether it needs one reboot. If the target
-is running and Ubuntu has no reboot request, leave the node in service. An APT index
-refresh alone never calls for a reboot.
+Choose one downstream RKE2 cluster or the K3s servers hosting Rancher. This procedure
+only updates Ubuntu packages. Schedule [K3s and Rancher upgrades](upgrade.md) separately.
+
+Plan security fixes, routine package upgrades and kernel changes together. The update
+is complete only when **every node** passes the [final APT check](#verify-all-packages)
+with `All packages are up to date.` and the cluster passes its health checks.
+
+Finish the approved updates on each node before deciding whether it needs one reboot.
+If the target is running and Ubuntu has no reboot request, leave the node in service.
 
 ## Run with an AI assistant
 
-Replace `<environment>` with `dev`, `staging` or `production` and send this line to your assistant.
+Replace `<environment>` with `dev`, `staging` or `production` for one downstream cluster.
 
 ```text
-Follow docs/kernel-update.md to apply security and kernel updates in <environment> only.
+Follow docs/kernel-update.md to update all Ubuntu packages and the kernel in <environment> only.
+```
+
+For the Rancher management hosts, send this instead.
+
+```text
+Follow docs/kernel-update.md to update all Ubuntu packages and the kernel in rancher only.
 ```
 
 **You decide when to update and when to reboot.** The assistant must ask before applying
@@ -21,40 +32,80 @@ For a manual update, [start at step 1](#1-compare-running-kernels-in-one-cluster
 
 ### Agent instructions
 
-- Use the requested environment as `ENVIRONMENT` in step 1. If it is missing or ambiguous,
-  ask which one to use. **Read and change only `rke2-vtafarm-$ENVIRONMENT`.** This includes
-  kubeconfigs, state, SSH, backups and application checks. Never query another environment,
-  even for read-only validation. Keep this scope when following linked instructions.
+- Set `ENVIRONMENT` to the requested target. Ask if missing or ambiguous. For `dev`,
+  `staging` or `production`, use only `rke2-vtafarm-$ENVIRONMENT`. For `rancher`, use only
+  the stack 01 management cluster and skip all downstream commands, including Vault,
+  Longhorn and tenant checks. Never query another target, even for read-only checks. This applies
+  to kubeconfigs, state, SSH, backups and linked instructions.
+- Never run OpenTofu apply or change version pins during OS maintenance. Avoid
+  `make upgrade-packages-check` during preview because it refreshes APT. Do not use
+  `make upgrade-packages` here. It can drain and reboot without per-node approval.
 - Start read-only. Compare running kernels within the selected cluster. For each node,
   list kernel options, security fixes and routine upgrades separately. Include the current
-  reboot flag, expected downtime and restart risks. Ask which routine upgrades to include.
+  reboot flag, expected downtime and restart risks. Propose all eligible upgrades by default.
 - [Stop for update approval](#approve-the-update-plan) before making changes.
   Work one node at a time. Keep `TARGET` fixed in every SSH session.
   Never downgrade. Check security updates even when the kernel is current.
 - If step 3 calls for a reboot, [stop for node approval](#approve-the-outage-for-one-node)
   before pausing traffic, stopping jobs, cordoning, draining or rebooting. Wait for the
   user's explicit reply in chat. A maintenance window alone grants no permission.
-- Report packages applied or deferred, the final kernel, the reboot decision and health
-  checks for each node.
+- Report each node's final APT result, remaining packages, running kernel, reboot decision
+  and health checks. Mark the rollout incomplete if any node has pending or unverified updates.
 - Stop if the context, hostname or boot image differs from the plan, a check fails or
   a drain stalls. Report the affected node and its cordon status. Never bypass disruption
   budgets. Get explicit approval before deleting `emptyDir` data.
-- If transit seals, ask the operator to [unseal it](#unseal-transit) in their own terminal.
+- **RKE2 only** — If transit seals, ask the operator to [unseal it](#unseal-transit) locally.
   Never request keys in chat. Resume only after `make vault-check CLUSTER="$CLUSTER"` passes.
 
 ## 1. Compare running kernels in one cluster
 
 **On your laptop**, open Bash in the repository root. Use one cluster per shell.
-For an assisted run, set `ENVIRONMENT` from the request and skip the prompt.
+For an assisted run, set `ENVIRONMENT` from the request and skip the prompt. Run only
+the matching subsection.
 
 ```bash
-read -rp 'Environment (staging, dev or production): ' ENVIRONMENT
+read -rp 'Environment (dev, staging, production or rancher): ' ENVIRONMENT
+```
+
+### Rancher management hosts
+
+The management context comes from stack 01's `cluster_name`. Verify it and the API
+endpoint against stack 01 before contacting Kubernetes. Use the trusted repository
+`.env` in a subshell so only OpenTofu receives the state credentials.
+
+```bash
+[[ "$ENVIRONMENT" == rancher ]] || exit 1
+unset CLUSTER
+export KUBECONFIG="$PWD/stacks/01-infra/kubeconfig.yaml"
+management_output() (
+  set +x
+  set -a
+  source ./.env || exit 1
+  tofu -chdir=stacks/01-infra output "$@"
+)
+SERVERS=$(management_output -json server_nodes) || exit 1
+FIRST=$(jq -er '.[0].name' <<<"$SERVERS") || exit 1
+API=$(management_output -raw kube_api_endpoint) || exit 1
+CONTEXT=$(kubectl config current-context) || exit 1
+[[ -n "$API" && -n "$CONTEXT" && "$CONTEXT-server-1" == "$FIRST" &&
+   "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" == "$API" ]] || exit 1
+bash scripts/maintenance-check.sh nodes || exit 1
+```
+
+Run the [Rancher health checks](#rancher-health-checks) before starting. Stop if a K3s
+upgrade or Rancher rollout is in progress. Skip the RKE2 setup below.
+
+### Downstream RKE2
+
+```bash
 case "$ENVIRONMENT" in dev|staging|production) ;; *) echo 'Invalid environment'; exit 1 ;; esac
 export CLUSTER="rke2-vtafarm-$ENVIRONMENT"
 export KUBECONFIG="$PWD/stacks/03-rke2-clusters/clusters/$CLUSTER/kubeconfig.yaml"
 [[ "$(kubectl config current-context)" == "$CLUSTER" ]] || { echo 'Check the context'; exit 1; }
 make node-check CLUSTER="$CLUSTER" || exit 1
 ```
+
+### Review the result
 
 Report the **KERNEL** column for each node and whether all releases match. A single node
 passes the comparison by itself. A `PASS` also requires Ready, schedulable nodes. If the
@@ -63,15 +114,31 @@ Use only this cluster's APT data in step 2. No other cluster or release report i
 
 ## 2. Preview changes without installing anything
 
-Inspect every node before making changes. Dev has only `control-plane-primary-1`.
+Inspect every node before making changes. Keep the laptop terminal open for Kubernetes
+commands. Use only the node selection below for your target.
+
+### Select a Rancher server
+
+Work from the highest server number down to `server-1`. Use the matching `public_ip`
+for SSH. Keep addresses local.
+
+```bash
+jq -r 'reverse[] | [.name, .public_ip] | @tsv' <<<"$SERVERS"
+read -rp 'Full management server name: ' NODE
+jq -e --arg node "$NODE" 'any(.[]; .name == $node)' <<<"$SERVERS" >/dev/null || exit 1
+kubectl get node "$NODE"
+```
+
+### Select an RKE2 node
+
+Dev has only `control-plane-primary-1`.
 For staging and production, use this order.
 
 | First | Second | Third | Last |
 | --- | --- | --- | --- |
 | `worker-primary-1` | `control-plane-primary-3` | `control-plane-primary-2` | `control-plane-primary-1` |
 
-**On your laptop**, enter the node suffix from above. Find the matching `public_ip` in
-the output. Keep this terminal open for Kubernetes commands.
+**On your laptop**, enter the node suffix from above. Find the matching `public_ip`.
 
 ```bash
 read -rp 'Node suffix: ' SUFFIX
@@ -79,6 +146,8 @@ NODE="$CLUSTER-$SUFFIX"
 kubectl get node "$NODE"
 make outputs-rke2 CLUSTER="$CLUSTER"
 ```
+
+### Connect to the selected host
 
 **In a second terminal**, replace `<public_ip>` in `ssh root@<public_ip>` with that address.
 If the node uses a non-default identity, use `ssh -i "$SSH_KEY" root@<public_ip>` with
@@ -91,12 +160,15 @@ hostname -s
 
 ### Check kernel versions and upgrade options
 
-After confirming the hostname, run these read-only checks on the node.
+After confirming the hostname, run these read-only checks on the node. Confirm the
+installed kernel metapackage is `linux-image-virtual`. Stop if the host uses a different
+kernel family.
 
 ```bash
 echo "Running:   $(uname -r)"
 echo "Boot image: $(readlink -f /boot/vmlinuz)"
 echo "Boot ID:    $(cat /proc/sys/kernel/random/boot_id)"
+dpkg-query -W -f='${Status}\n' linux-image-virtual
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-*' | grep '^ii'
 apt-cache policy linux-image-virtual
 apt-cache depends linux-image-virtual
@@ -194,19 +266,15 @@ during configuration. Report any reboot already pending separately.
 
 ### Approve the update plan
 
-**Stop and wait for explicit approval.** Name the cluster and ask which security fixes and
-kernel target to apply. Offer to defer all changes that could require a reboot. When
-routine upgrades are available, include this question in the same message.
+**Stop and wait for explicit approval.** Name the cluster and propose the full plan
+with all eligible security fixes, routine upgrades and the common kernel target. Include
+dependencies and restart risks. Ask the user to approve the full plan or specify exclusions.
 
-> Would you like to include routine upgrades now? Choose only those with no host reboot
-> expected, all eligible routine upgrades, specific packages, or none.
-
-Recommend the **no reboot expected** group. A general approval of security and kernel
-updates leaves routine upgrades deferred. If the user wants to avoid a reboot altogether,
-apply that filter to **all** groups. Defer new kernels and any change with expected or
-uncertain reboot needs, including dependencies. List deferred security fixes explicitly.
-Keep the existing boot image as the common `TARGET` when deferring a kernel upgrade.
-Flag any pre-existing reboot requirement that this selection cannot avoid.
+Respect a narrower request. If the user wants to avoid a reboot, defer new kernels and
+changes with expected or uncertain reboot needs, including dependencies. Keep the existing
+boot image as the common `TARGET` when deferring a kernel upgrade. Flag any pre-existing
+reboot request. List every deferred package and explain that pending updates leave the
+rollout incomplete.
 
 Require a common target across all nodes. End your turn and wait for the user's selection
 before refreshing APT or installing anything.
@@ -221,10 +289,24 @@ apt-get -o APT::Update::Error-Mode=any update
 ```
 
 Stop on a failed refresh, conflicting candidates across nodes, a different kernel family
-or a newer running kernel. Repeat the routine upgrade offer if new options appear.
+or a newer running kernel. Include newly available packages in the revised plan.
 Get approval again if the target, selected versions, dependencies or restart risks change.
 
 ### Once per cluster
+
+**Rancher only** — On your laptop, take a management etcd snapshot before installing
+packages or rebooting. It includes Rancher state.
+
+```bash
+make snapshot
+make snapshots
+```
+
+Record the exact filename. Stop unless the new snapshot appears in S3 and the matching
+[K3s server token](https://docs.k3s.io/datastore/backup-restore) is recoverable from
+secure storage. Never print the token. See [backup and restore](backup-restore.md#back-up).
+
+**RKE2 only** — Back up the selected downstream cluster.
 
 - Confirm recent Longhorn and application backups.
 - Take a [Vault snapshot](vault-upgrade.md#before-you-start) of the selected farm. Keep the
@@ -242,8 +324,8 @@ enter the approved release from step 2. Keep this shell open for step 4.
 read -rp 'Approved kernel release: ' TARGET
 ```
 
-1. [Install the approved packages](#install-security-fixes-and-routine-upgrades), including only
-   the routine upgrades the user selected. A package may restart a service.
+1. [Install the approved security fixes and routine upgrades](#install-security-fixes-and-routine-upgrades).
+   A package may restart a service.
 2. Check `dpkg-query -W -f='${Status}\n' "linux-image-$TARGET"`. If it reports
    `install ok installed`, skip the kernel install. [Install the kernel](#install-a-missing-kernel)
    only if absent. Stop on a partial install or any APT error.
@@ -291,13 +373,15 @@ kubectl get pdb -A
 ### Approve the outage for one node
 
 **Stop here.** Never combine package installation and drain or reboot in one command or
-background job. Report the cluster, full node name, reason for reboot, affected workloads,
-Vault and Longhorn impact, and expected downtime. State what is uncertain.
+background job. Report the cluster, full node name, reason for reboot, affected workloads
+and expected downtime. Cover Rancher availability and etcd quorum on management hosts,
+or Vault and Longhorn impact on RKE2. State what is uncertain.
 
 | Environment | What the user must approve |
 | --- | --- |
 | Dev | Pause traffic and jobs, then reboot the only node. The whole cluster will be offline. |
 | Staging or production | Cordon, drain and reboot this node. Pods may be unavailable while they move. |
+| Rancher | Cordon, drain and reboot one K3s server. Rancher UI and API connections may briefly drop. |
 
 **Dev only:** With the reboot request, ask the user to run `make dev-tunnel` in the
 parent workspace (`make -C .. dev-tunnel` from this repository) and keep the existing
@@ -325,11 +409,16 @@ localhost mode. These pods need the API reachable through the dev tunnel.
 After approval, pause traffic and background jobs. **Skip the drain** and leave the node
 schedulable. Go straight to [reboot the selected node](#reboot-the-selected-node).
 
-### Production or staging
+### Rancher, production or staging
 
-Confirm the other nodes have space for the pods and Longhorn replicas. If a farm Vault pod
-will move, its budget must allow an eviction. If this node hosts `vault-transit-0`, be ready
-to [unseal transit](#unseal-transit) after it moves. Drain only the approved node.
+- **Rancher** — Require all other servers healthy and enough capacity for evicted pods.
+  Keep an etcd majority online throughout (at least two of three). Check for node-local
+  volumes and stop if a workload cannot move safely. Leave the other servers untouched.
+- **Staging or production** — Confirm space for pods and Longhorn replicas. If a farm
+  Vault pod will move, its budget must allow an eviction. If this node hosts
+  `vault-transit-0`, be ready to [unseal transit](#unseal-transit) after it moves.
+
+Drain only the approved node.
 
 ```bash
 kubectl drain "$NODE" --ignore-daemonsets --timeout=30m
@@ -391,7 +480,7 @@ GRUB's advanced options. Stop the rollout.
 
 ### Verify services
 
-**On your laptop**, wait for the node. After a dev reboot or any transit restart,
+**On your laptop**, wait for the node. On RKE2 after a dev reboot or any transit restart,
 [check and unseal transit](#unseal-transit) before waiting for farm Vault to recover.
 
 ```bash
@@ -402,7 +491,11 @@ kubectl get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}{"\n"}'
 Confirm the approved kernel and repeat the [health checks](#health-checks).
 **Only if you drained this node**, run `kubectl uncordon "$NODE"`.
 
-In every environment, require HTTP 200 from an existing VTA tenant's `/readyz` through
+**Rancher only** — Confirm `systemctl is-active k3s` reports `active` over SSH. After
+uncordoning, repeat the [Rancher checks](#rancher-health-checks). Wait for full recovery
+before selecting the next server. Skip the tenant checks.
+
+**RKE2 only** — Require HTTP 200 from an existing VTA tenant's `/readyz` through
 its ingress. The tenant's root path can return an [empty 404](cluster-migration.md#9-common-problems).
 
 - **Dev** uses tenant ingress and PostgreSQL. Skip the API `/health` check and do not ask
@@ -414,16 +507,76 @@ its ingress. The tenant's root path can return an [empty 404](cluster-migration.
 - **Staging and production** also require HTTP 200 from the selected environment's API
   `/health` through its ingress.
 
-Review any services still using old libraries and report deferred fixes.
-Continue with the next node using the same target.
-Repeat the approval in step 4 for every node that needs a reboot.
+Review any services still using old libraries. Run the package check below even if the
+node needed no installation or reboot.
 
-**After the last node**, run `make maintenance-check CLUSTER="$CLUSTER"`. Look for
-`PASS` and the target kernel on every row. Mixed versions are normal between reboots.
+### Verify all packages
+
+**In SSH on each node**, confirm the hostname against step 1. Refresh the indexes and
+check the result after the node is back in service. Run this block in Bash.
+
+```bash
+(
+  set -eo pipefail
+  export LC_ALL=C
+  hostname -s
+  result=$(apt -o APT::Update::Error-Mode=any update)
+  printf '%s\n' "$result"
+  upgrades=$(apt list --upgradable)
+  printf '%s\n' "$upgrades"
+  grep -Fxq 'All packages are up to date.' <<<"$result"
+  [[ "$upgrades" != */* ]]
+  apt-get -s --with-new-pkgs upgrade |
+    grep -Fx '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.'
+)
+```
+
+Require a successful refresh, the exact message `All packages are up to date.`, an empty
+upgrade list and a zero-change simulation. Record the hostname and result. A failed check
+or missing output leaves the node unverified. If packages remain, report their names,
+versions and reasons, including holds, phased rollouts or explicit exclusions. Never
+override holds or phasing to clear the list. Return to step 2 for approval of any changes.
+
+Continue with the next node using the same target. Repeat step 4 for each required reboot.
+
+**After the last node**, run `bash scripts/maintenance-check.sh nodes` with the stack 01
+kubeconfig for Rancher, or `make maintenance-check CLUSTER="$CLUSTER"` for RKE2. Look
+for `PASS` and the target kernel on every row. These checks do not inspect APT. Match
+the node list from step 1 against the recorded APT results before reporting completion.
 
 ## Health checks
 
-Run these **on your laptop** before and after each node.
+Run only the matching checks **on your laptop** before and after each node. Only the
+node you drained may show `SchedulingDisabled`.
+
+### Rancher health checks
+
+```bash
+jq -r '.[].name' <<<"$SERVERS"
+kubectl get nodes -L node-role.kubernetes.io/etcd
+kubectl get --raw='/readyz?verbose'
+kubectl -n system-upgrade get plans.upgrade.cattle.io,jobs
+kubectl -n cattle-system get deploy,pods -o wide
+kubectl -n kube-system get daemonset/traefik
+RANCHER_HOST=$(kubectl -n cattle-system get ingress rancher -o jsonpath='{.spec.rules[0].host}')
+curl -fsS --max-time 15 "https://${RANCHER_HOST:?}/ping"
+```
+
+Match the full server list from step 1. Require every server Ready with the etcd role,
+`[+]etcd ok`, no active upgrade jobs and a `pong` from the expected Rancher hostname.
+While drained, verify other servers still serve Rancher and Traefik. Skip the rollout
+checks below until the node is schedulable again.
+
+Before starting and after returning each node to service, require all desired replicas
+Ready and review `make status` for unexpected failures.
+
+```bash
+kubectl -n cattle-system rollout status deployment/rancher --timeout=10m
+kubectl -n kube-system rollout status daemonset/traefik --timeout=10m
+make status
+```
+
+### RKE2 health checks
 
 ```bash
 kubectl get nodes -L node-role.kubernetes.io/etcd
@@ -434,7 +587,6 @@ make vault-check CLUSTER="$CLUSTER"
 
 Require all nodes Ready, `[+]etcd ok`, healthy attached volumes and a passing Vault check.
 For detached volumes marked `unknown`, confirm all expected replicas are healthy in Longhorn.
-Only the node you drained may show `SchedulingDisabled`.
 
 ## Unseal transit
 
@@ -524,9 +676,11 @@ Require `install ok installed` and return to step 3 to verify the boot image.
 
 Leave the node cordoned. Keep every other node online and **do not reboot yet**.
 
-- **Vault** — If transit moved, [unseal it](#unseal-transit) in another terminal on the
+- **Rancher** — Check the blocking pod's disruption budget, placement and local storage.
+  Keep the remaining management servers online. Never force eviction.
+- **RKE2 Vault** — If transit moved, [unseal it](#unseal-transit) in another terminal on the
   same cluster. Wait for the farm to recover. Never bypass a disruption budget.
-- **Longhorn** — Check rebuild progress and free space on the remaining nodes. The
+- **RKE2 Longhorn** — Check rebuild progress and free space on the remaining nodes. The
   [drain policy](https://longhorn.io/docs/latest/references/settings/#node-drain-policy)
   protects the last healthy replica.
 - **Temporary files** — If `emptyDir` blocks eviction, retry the drain with
