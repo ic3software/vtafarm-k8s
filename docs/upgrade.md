@@ -1,23 +1,30 @@
 # Upgrade Runbook
 
-Three independent components. Recommended order: **k3s → Rancher → operating system**.
+Schedule K3s, Rancher and Ubuntu maintenance separately. Check compatibility before
+choosing the order. Upgrade Rancher first if the installed version excludes the target
+K3s minor and the new Rancher version supports the current cluster.
 
-**Always snapshot first:**
-
-```bash
-make snapshot
-```
+Before each management upgrade, take a fresh etcd snapshot with `make snapshot` and
+verify its S3 copy with `make snapshots`.
 
 ---
 
 ## 0. Version compatibility — check this every single time
 
-The Rancher chart declares a `kubeVersion` range and **helm refuses to install outside it** —
-this fails hard, it does not degrade. Verify before every k3s bump:
+From the repository root, select the management cluster. Confirm the context matches
+stack 01's `cluster_name` before running the remaining commands. Check the **installed**
+Rancher chart's `kubeVersion` range. Use the configured chart repository if it differs.
 
 ```bash
-curl -s https://releases.rancher.com/server-charts/stable/index.yaml \
-  | yq '.entries.rancher[0] | {"version": .version, "kubeVersion": .kubeVersion}'
+export KUBECONFIG="$PWD/stacks/01-infra/kubeconfig.yaml"
+kubectl config current-context
+```
+
+```bash
+kubectl get nodes -o wide
+CHART=$(helm list -n cattle-system --filter '^rancher$' -o json | jq -er '.[0].chart') || exit 1
+helm show chart rancher --repo https://releases.rancher.com/server-charts/stable \
+  --version "${CHART#rancher-}" | grep -E '^(version|kubeVersion):'
 ```
 
 | Rancher chart | Enforced `kubeVersion` | Usable k3s minors |
@@ -34,9 +41,9 @@ curl -s https://update.k3s.io/v1-release/channels \
   | jq -r '.data[] | "\(.id)\t\(.latest)"'
 ```
 
-> ⚠️ **Do not follow the k3s `stable` channel.** At the time of writing it points at v1.36,
-> which Rancher 2.14.x rejects. This is exactly why the repo pins an explicit version instead of
-> a channel — a channel would upgrade you out of the supported range unattended.
+Prefer a patch on the running minor. Check the [release notes](https://github.com/k3s-io/k3s/releases)
+and the support matrix for the exact Rancher release. Pin a full version. The `stable`
+channel can move beyond the supported range. Never skip a Kubernetes minor.
 
 ---
 
@@ -48,26 +55,54 @@ curl -s https://update.k3s.io/v1-release/channels \
 [approach documented by k3s](https://docs.k3s.io/upgrades/automated) — is installed in the
 `system-upgrade` namespace with a `server-plan`:
 
-- `concurrency: 1` — **one node at a time**, so etcd never loses quorum
+- `concurrency: 1` — **one node at a time**. Start with all etcd servers healthy.
 - `cordon: true` — the node is marked unschedulable before the swap
 - the version is **pinned**, so nothing happens until you change it
 
 ### Procedure
 
-```hcl
-# stacks/02-rancher/terraform.tfvars
-k3s_target_version = "v1.35.8+k3s1"
-```
+Use the management kubeconfig from section 0. Confirm all servers are Ready and
+schedulable, the API reports `[+]etcd ok` and Rancher is available. Stop if the running
+versions differ, another Plan targets these servers or a rollout is in progress.
 
 ```bash
+make status
+kubectl get --raw='/readyz?verbose'
+kubectl get plans.upgrade.cattle.io -A
+kubectl -n system-upgrade get jobs
+kubectl -n cattle-system rollout status deploy/rancher --timeout=5m
+```
+
+Set both local pins to the same verified release. Copy the full tag including its
+build suffix (for example, `vX.Y.Z+k3s1`).
+
+| File | Variable | Purpose |
+| --- | --- | --- |
+| `stacks/01-infra/terraform.tfvars` | `k3s_version` | Bootstrap future servers. Existing servers ignore cloud-init changes. |
+| `stacks/02-rancher/terraform.tfvars` | `k3s_target_version` | Roll out the new binary on existing servers through `server-plan`. |
+
+```bash
+make plan-rancher
 make snapshot
+make snapshots
+```
+
+Expect replacement of `null_resource.k3s_upgrade_plan` and the target version output
+change. Stop on unrelated changes, including Helm upgrades. Keep the exact snapshot
+filename, verify its S3 copy and confirm access to the matching
+[server token](https://docs.k3s.io/datastore/backup-restore) without displaying it.
+
+Run only the stack 02 apply and review its plan again before confirming. No stack 01
+`make apply` is needed. The apply submits the Plan. The controller runs asynchronously.
+
+```bash
 make apply-rancher
 ```
 
 ### Watch it
 
 ```bash
-# one job per node
+# Watch in separate terminals with the same management kubeconfig.
 kubectl -n system-upgrade get jobs -w
 
 # nodes go SchedulingDisabled → Ready, in sequence
@@ -82,32 +117,27 @@ Budget 2–4 minutes per node, roughly 10 minutes for three.
 ### Verify
 
 ```bash
-kubectl get nodes -o wide         # VERSION shows the new release on all three
+kubectl get nodes -o wide
+kubectl get --raw='/readyz?verbose'
+kubectl -n cattle-system rollout status deploy/rancher --timeout=10m
 make status
 ```
+
+Require the target VERSION on every server, all Ready and schedulable, `[+]etcd ok`
+and a healthy Rancher UI before starting any host maintenance.
 
 ### When it gets stuck
 
 ```bash
-# inspect the plan
-kubectl -n system-upgrade get plan server-plan -o yaml
-
-# a node left cordoned
-kubectl uncordon <node-name>
-
-# abandon the upgrade and handle it manually
-kubectl -n system-upgrade delete plan server-plan
+kubectl -n system-upgrade describe plan.upgrade.cattle.io server-plan
+kubectl -n system-upgrade get jobs,pods -o wide
 ```
 
-### Upgrading one node by hand
-
-```bash
-ssh root@<node-ip>
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.35.8+k3s1" sh -s -
-systemctl restart k3s
-```
-
-Configuration lives in `/etc/rancher/k3s/config.yaml` and is not touched by a reinstall.
+Inspect the failed job before intervening. Do not start a
+[manual upgrade](https://docs.k3s.io/upgrades/manual) alongside the controller or
+uncordon an unhealthy server. Lowering the pin cannot roll back K3s.
+For a minor rollback, follow the [K3s rollback procedure](https://docs.k3s.io/upgrades/roll-back)
+with the previous binary and [pre-upgrade snapshot](backup-restore.md#back-up).
 
 ---
 
@@ -181,6 +211,11 @@ kubectl -n cattle-system describe certificate tls-rancher-ingress | tail -20
 
 ## 4. Operating system
 
+For Ubuntu security fixes, routine upgrades and kernel maintenance, follow the
+[package and kernel runbook](kernel-update.md). Choose `rancher` for the K3s management
+hosts or one downstream environment. It asks before each required reboot and verifies
+`All packages are up to date.` on every node.
+
 Two different jobs: patching the Ubuntu you are on, and moving to the next Ubuntu.
 
 ### Routine package updates
@@ -194,13 +229,13 @@ update never reboots two etcd members at once. Per node:
 3. only if `/var/run/reboot-required` now exists: drain, reboot, wait for `Ready`, re-check
    etcd health, uncordon
 
-A month of userspace-only fixes therefore costs no downtime at all; a kernel fix costs one
-rolling reboot.
+This target includes routine upgrades. Packages can restart services even if the host
+stays online. Use the manual runbook above for security fixes or single-node dev.
 
 #### Procedure
 
 ```bash
-make upgrade-packages-check                             # read-only: pending updates per node
+make upgrade-packages-check                             # refresh APT indexes and preview updates
 make snapshot
 make upgrade-packages                                   # stack 01, the k3s control plane
 make upgrade-packages CLUSTER=rke2-vtafarm-production   # one downstream RKE2 cluster
