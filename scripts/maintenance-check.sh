@@ -67,26 +67,57 @@ check_vault() {
   done <<<"$(jq -r '.[] | @tsv' <<<"$pods")"
   [[ "$active" == 1 ]] || fail "expected one active Vault server, found $active"
 
-  # Transit allows ingress from the farm namespace only. Its local vault status
-  # probe succeeds only when unsealed, unlike the farm's HTTP readiness probe.
-  local transit_uid
-  if ! transit_uid="$(kubectl -n "$TRANSIT_NS" get pod vault-transit-0 --request-timeout=20s -o json |
-    jq -er 'select(.metadata.deletionTimestamp == null and .status.phase == "Running" and
-      any(.spec.containers[]?; .name == "vault" and
-        .readinessProbe.exec.command == ["/bin/sh", "-ec", "vault status -tls-skip-verify"]) and
-      any(.status.conditions[]?; .type == "Ready" and .status == "True"))
-      | .metadata.uid | select(length > 0)')"; then
-    fail "cannot confirm transit is unsealed via its vault status readiness probe"
+  check_transit
+}
+
+check_transit() {
+  local sts servers uids
+  if ! sts="$(kubectl -n "$TRANSIT_NS" get statefulsets -l app.kubernetes.io/instance=vault-transit --request-timeout=20s -o json |
+    jq -ce 'select(.items | length == 1) | .items[0] |
+      select(.metadata.name == "vault-transit" and
+        .spec.template.metadata.labels["vtafarm.io/transit-storage"] == "raft" and
+        (.spec.replicas | IN(1,3,5,7))) |
+      select(.metadata.deletionTimestamp == null and .status.observedGeneration == .metadata.generation) |
+      {uid:.metadata.uid, revision:.status.updateRevision, count:.spec.replicas} |
+      select((.uid|length)>0 and (.revision|length)>0)')"; then
+    fail "cannot confirm transit StatefulSet topology"
     return
   fi
+
+  # A sealed Transit fails the local CLI probe. The farm's HTTP probe would
+  # accept it. Check pod identity too, as EndpointSlices can lag replacement.
+  if ! servers="$(kubectl -n "$TRANSIT_NS" get pods --request-timeout=20s -o json |
+    jq -ce --argjson sts "$sts" '[.items[] |
+      select(any(.metadata.ownerReferences[]?; .controller and .uid == $sts.uid)) |
+      {name:.metadata.name, uid:.metadata.uid, node:.spec.nodeName,
+       active:.metadata.labels["vault-active"],
+       healthy:(.metadata.deletionTimestamp == null and .status.phase == "Running" and
+         .metadata.labels["controller-revision-hash"] == $sts.revision and
+         any(.spec.containers[]?; .name == "vault" and
+           .readinessProbe.exec.command == ["/bin/sh", "-ec", "vault status -tls-skip-verify"]) and
+         any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+         .metadata.labels["vault-sealed"] == "false" and
+         (.metadata.labels["vault-active"] | IN("true","false")))}]')"; then
+    fail "cannot confirm transit pod health"
+    return
+  fi
+  jq -r '.[] | "Transit \(.name) healthy=\(.healthy) active=\(.active // "n/a")"' <<<"$servers"
+  if ! jq -e --argjson sts "$sts" '
+    length == $sts.count and all(.[]; .healthy and (.uid|length)>0 and (.node|length)>0) and
+    (map(.node) | unique | length) == $sts.count and
+    (map(select(.active=="true"))|length) == 1' <<<"$servers" >/dev/null; then
+    fail "cannot confirm transit redundancy and unseal status; stop maintenance"
+  fi
+
+  uids="$(jq -c '[.[] | select(.healthy) | .uid] | sort' <<<"$servers")"
   if kubectl -n "$TRANSIT_NS" get endpointslices -l kubernetes.io/service-name=vault-transit --request-timeout=20s -o json |
-    jq -e --arg uid "$transit_uid" 'any(.items[];
-      any(.ports[]?; .port == 8200 and .protocol == "TCP") and
-      any(.endpoints[]?; .targetRef.uid == $uid and .conditions.ready == true and
-        .conditions.terminating != true))' >/dev/null; then
-    echo "Transit: vault status probe passed, service endpoint ready"
+    jq -e --argjson uids "$uids" '($uids|length)>0 and
+      ([.items[] | select(any(.ports[]?; .port == 8200 and .protocol == "TCP")) |
+        .endpoints[]? | select(.conditions.ready == true and .conditions.terminating != true) |
+        .targetRef.uid] | unique) == $uids' >/dev/null; then
+    echo "Transit: service endpoint ready for each healthy server"
   else
-    fail "cannot confirm a ready vault-transit service endpoint on port 8200"
+    fail "cannot confirm a ready vault-transit endpoint set on port 8200"
   fi
 }
 

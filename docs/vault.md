@@ -6,19 +6,20 @@ Two Vaults run on every downstream RKE2 cluster, installed by stack 04.
 | --- | --- | --- |
 | namespace | `vault` | `vault-transit` |
 | release | `vault` | `vault-transit` |
-| topology | 3 peers, Raft, HA | 1 pod, file storage |
+| topology | Raft, 1 peer in Dev or 3 by default | Raft, 1 peer in Dev or 3 by default |
 | holds | every VTA's master seed | one `autounseal` key, no tenant data |
 | unseals | automatically, against transit | **by hand**, Shamir keys |
 | reachable at | `https://vault.vault.svc:8200` | `https://vault-transit.vault-transit.svc:8200` |
 
-The transit Vault exists so the farm's pods never block on a human after a restart. It is the
-root of the unseal chain, which is why it is the one thing still unsealed manually.
+Each Transit server needs manual unseal. With three healthy Raft voters, one can restart
+without blocking farm auto-unseal after leader election. Use `transit_replicas`
+to [scale Transit](#scaling-the-peers) independently of `vault_replicas`.
+The first-install steps below apply only to empty clusters.
 
 > An in-cluster transit Vault does **not** protect against a full compromise of a running
 > cluster — the token that unwraps the farm's root key lives in that same cluster. It protects
-> data at rest and removes the manual unseal on every pod restart. Moving to a cloud KMS later
-> is a swap of the `seal` stanza in `modules/vtafarm-platform/templates/vault-values.yaml.tftpl`,
-> after which the transit Vault can be deleted.
+> data at rest and removes the manual unseal on every pod restart. Switching to a cloud KMS requires
+> a seal migration with access to both seals.
 
 ---
 
@@ -38,6 +39,30 @@ That splits the work cleanly:
 
 ---
 
+## Vault storage
+
+Both Vaults use `storage_class = "longhorn"`. Each Raft peer has its own PVC.
+Adjusting copies per volume leaves the default class and `longhorn-retain` unchanged.
+
+| Setting | Dev | Staging and production |
+| --- | ---: | ---: |
+| `longhorn_replica_count` | 1 | 1 |
+| `vault_replicas` | 1 | 3 |
+| `vault_longhorn_replica_count` | 1 | 2 |
+| `transit_replicas` | 1 | 3 |
+| `transit_longhorn_replica_count` | 1 | 2 |
+
+The Raft counts control servers. Each optional per-Vault Longhorn count (1 through 5)
+sets the desired copies of **each attached data volume**. Omit a count to leave those
+volumes alone. Removing a count later stops management without reverting previous changes.
+The shared class uses `Delete`. Never delete a PVC to change its replica count.
+
+New PVCs use the [StorageClass defaults](https://longhorn.io/docs/1.12.1/references/storage-class-parameters/).
+After attachment, Stack 04 [adjusts the selected volumes](#manage-longhorn-copies).
+Allow one eligible Longhorn node per copy and enough space to rebuild.
+
+---
+
 ## First install
 
 Stack 04 must already be applied for the cluster (`make apply-vtafarm-platform CLUSTER=<name>`). Point
@@ -53,7 +78,7 @@ export KUBECONFIG=$PWD/stacks/03-rke2-clusters/clusters/<name>/kubeconfig.yaml
 make vault-status CLUSTER=<name>
 ```
 
-The transit pod is `Running` but `0/1` — sealed Vaults report not ready. The farm pods sit in
+Transit pods are `Running` but `0/1` — sealed Vaults report not ready. The farm pods sit in
 `CreateContainerConfigError`, waiting for a secret that step 3 creates. Neither is a failure.
 
 ### 2. Initialize and unseal the transit Vault
@@ -75,7 +100,10 @@ Unseal with three of the five keys:
 kubectl exec -it -n vault-transit vault-transit-0 -- vault operator unseal   # ×3, one key each
 ```
 
-The pod goes `1/1`. Repeat the unseal after any restart of this pod.
+After peer 0 becomes active, allow each remaining peer to join over TLS. Repeat only
+the unseal step on each `vault-transit-N` with the same shares. Initialize only
+peer 0. Check all voters with `vault operator raft list-peers` before bootstrapping.
+Each restarted Transit pod requires the same manual unseal.
 
 ### 3. Bootstrap transit, then restart the farm
 
@@ -260,6 +288,52 @@ make vault-bootstrap CLUSTER=<name> TARGET=farm
 
 Use `SKIP_SECRET_ID=1` to update the policy or role without rotating the credential.
 
+### Manage Longhorn copies
+
+Stack 04 runs `scripts/vault-volume-replicas.sh` when you enable a
+[volume override](#vault-storage) or change its targets, including scale-up.
+It uses Bash, kubectl, jq and the downstream kubeconfig. The operator needs read
+access to workloads, PVCs, PVs, Longhorn nodes, volumes and replicas, plus permission
+to patch Longhorn volumes.
+
+The script verifies ownership and CSI bindings, then updates `spec.numberOfReplicas`
+on matching volumes one at a time. It skips retained claims outside the peer range
+and waits for healthy copies on distinct nodes. Longhorn may [keep extra copies](https://longhorn.io/docs/1.12.1/concepts/)
+after a reduction. If the apply stops, earlier changes remain. Fix the problem and
+repeat the apply.
+
+After a manual volume replacement or drift, [check placement](#check-volume-placement)
+first. To rerun the helper with unchanged targets, replace its OpenTofu execution
+record. Confirm the cluster and review the plan before applying.
+
+```bash
+export PLATFORM="$PWD/stacks/04-vtafarm-platform/clusters/${CLUSTER:?set CLUSTER}"
+tofu -chdir="$PLATFORM" plan -replace='module.platform.terraform_data.vault_volume_replicas[0]'
+tofu -chdir="$PLATFORM" apply -replace='module.platform.terraform_data.vault_volume_replicas[0]'
+```
+
+### Check volume placement
+
+After installation, scaling or a rebuild, map each Transit pod to its data volume and
+healthy Longhorn replica nodes. Repeat for the farm using `vault` as the namespace
+and StatefulSet name. These commands assume the default namespaces and Longhorn PV names.
+
+```bash
+kubectl config current-context
+kubectl -n vault-transit get pods -o wide
+kubectl -n vault-transit get pvc -o custom-columns=CLAIM:.metadata.name,PV:.spec.volumeName,CLASS:.spec.storageClassName
+kubectl -n longhorn-system get volumes.longhorn.io -o custom-columns=PV:.metadata.name,ENGINE:.status.currentNodeID,HEALTH:.status.robustness
+kubectl -n longhorn-system get replicas.longhorn.io -o json | jq -r '
+  .items[] | select(.metadata.deletionTimestamp == null and .spec.active != false and
+    (.spec.healthyAt // "") != "" and (.spec.failedAt // "") == "" and
+    .status.currentState == "running") | [.spec.volumeName, .spec.nodeID] | @tsv' | sort
+```
+
+Match each `vault-transit-N` to `data-vault-transit-N` and its PV. Check the copy
+count and distinct hosts per volume. In a three-voter cluster, stop if one host failure
+could disable two voters. For example, a host might run one peer and store another
+peer’s only copy. Check pod and volume placement before a node failure drill.
+
 ### Backups
 
 The etcd snapshots in stack 01 cover the **management** cluster. They do not contain this Vault
@@ -278,16 +352,27 @@ transit Vault holding the same `autounseal` key. Keep both key sets outside the 
 
 Bump `vault_chart_version` in the cluster's `terraform.tfvars`, read the upstream changelog,
 then `make apply-vtafarm-platform CLUSTER=<name>`. The apply only stages it: the chart defaults to
-`updateStrategyType: OnDelete`, so nothing restarts until the pods are deleted by hand. Transit
-comes back sealed and needs unsealing before the farm pods can auto-unseal from it, so the order
-and the full procedure are in [`vault-upgrade.md`](vault-upgrade.md).
+`updateStrategyType: OnDelete`, so nothing restarts until the pods are deleted by hand. Restart
+and unseal one Transit peer at a time. Verify Transit health before restarting the farm.
+Follow the [upgrade procedure](vault-upgrade.md).
 
 ### Scaling the peers
 
-`vault_replicas` must stay odd, and the chart's pod anti-affinity is **hard**: one Vault pod per
-node. Asking for more peers than the cluster has schedulable nodes leaves the extras `Pending`
-forever. The `retry_join` stanzas are generated from this value, so they cannot drift out of
-sync with it.
+`vault_replicas` and `transit_replicas` control separate Raft clusters. Each supports
+1, 3, 5 or 7 peers. Hard anti-affinity needs a host per peer within each cluster.
+
+A single peer has no failover. To expand Transit from one peer to three, first
+confirm three schedulable hosts. Set `transit_replicas = 3`
+and run the normal Stack 04 plan and apply. Keep the existing StorageClass parameters.
+Unseal each new peer with the original shares. Never run `vault operator init` again.
+With an authenticated CLI pointed at Transit, check `vault operator raft list-peers`
+for three voters and one leader. Verify [volume placement](#check-volume-placement).
+The original peer keeps its old join list until its next
+[planned restart](vault-upgrade.md#rolling-maintenance).
+
+Scaling down requires [Raft peer removal](https://developer.hashicorp.com/vault/docs/concepts/integrated-storage)
+and a coordinated StatefulSet reduction before applying a smaller count. Review retained
+claims before reusing an ordinal. Reattaching stale Raft data can prevent a clean join.
 
 ---
 
@@ -299,5 +384,5 @@ sync with it.
 | pods `Running` but `0/1` forever | the Vault is sealed. The transit one needs manual unsealing; the farm one means auto-unseal is failing — check the transit Vault is unsealed and reachable |
 | pods stuck `ContainerCreating` | the `vault-tls` secret is missing. `kubectl -n vault get certificate` and check cert-manager is up |
 | farm peers `Pending` | more `vault_replicas` than schedulable nodes; the anti-affinity rule is hard |
-| PVCs `Pending` | Longhorn is not ready, or `longhorn_replica_count` exceeds the node count |
+| PVCs `Pending` | Check Longhorn capacity, eligible nodes and [copies per volume](#vault-storage) |
 | `tofu apply` hangs on a Vault release | `wait` was set to true somewhere — a sealed Vault never reports ready, so the apply cannot succeed |

@@ -110,6 +110,7 @@ lint: ## Check OpenTofu formatting and Markdown style
 	$(MAKE) test-kubeconfig
 	$(MAKE) test-retired-nodes
 	$(MAKE) test-vault-pki
+	$(MAKE) test-vault-volume-replicas
 	$(MAKE) test-maintenance-check
 	$(MAKE) test-vta-resource-pressure
 	markdownlint-cli2
@@ -129,6 +130,10 @@ test-retired-nodes: ## Test Rancher and Longhorn node retirement without cluster
 
 test-vault-pki: ## Test the internal Vault certificate and trust-bundle chart
 	bash scripts/tests/vault-pki.sh
+
+.PHONY: test-vault-volume-replicas
+test-vault-volume-replicas: ## Verify per-volume Longhorn replica changes offline
+	bash scripts/tests/vault-volume-replicas.sh
 
 .PHONY: test-maintenance-check
 test-maintenance-check: ## Test post-maintenance checks without cluster access

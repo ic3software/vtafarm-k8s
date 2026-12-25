@@ -55,9 +55,8 @@ variable "longhorn_default_class" {
   description = <<-EOT
     Make longhorn the cluster's default StorageClass and demote hcloud-volumes.
 
-    Two default classes is undefined behaviour, so this flips both sides at
-    once. Set false to leave Hetzner block storage as the default; Vault then
-    still uses whatever storage_class names.
+    Set false to leave Hetzner block storage as the default. Each Vault
+    still uses its configured StorageClass.
   EOT
   type        = bool
   default     = true
@@ -146,20 +145,38 @@ variable "vault_data_size" {
   default     = "10Gi"
 }
 
+variable "vault_longhorn_replica_count" {
+  description = "Desired Longhorn copies per vault Raft data volume after attachment. Omit to leave volumes unchanged."
+  type        = number
+  default     = null
+}
+
 variable "transit_namespace" {
-  description = "Namespace for the standalone transit Vault providing auto-unseal."
+  description = "Namespace for the transit Vault providing auto-unseal."
   type        = string
   default     = "vault-transit"
 }
 
+variable "transit_replicas" {
+  description = "Transit Raft peers. Each peer needs a distinct schedulable node."
+  type        = number
+  default     = 3
+}
+
 variable "transit_data_size" {
-  description = "PersistentVolume size for the transit Vault. It holds one key."
+  description = "PersistentVolume size per Transit Raft peer."
   type        = string
   default     = "1Gi"
 }
 
+variable "transit_longhorn_replica_count" {
+  description = "Desired Longhorn copies per transit Raft data volume after attachment. Omit to leave volumes unchanged."
+  type        = number
+  default     = null
+}
+
 variable "storage_class" {
-  description = "StorageClass for every Vault volume. Empty means the cluster default."
+  description = "StorageClass for every Vault volume. Empty selects the cluster default."
   type        = string
   default     = "longhorn"
 }

@@ -55,6 +55,19 @@ resource "helm_release" "vault_pki" {
   ]
 }
 
+data "kubernetes_resources" "vault_servers" {
+  api_version    = "apps/v1"
+  kind           = "StatefulSet"
+  namespace      = var.config.vault_namespace
+  label_selector = "app.kubernetes.io/instance=vault"
+}
+
+data "kubernetes_resources" "vault_claims" {
+  api_version = "v1"
+  kind        = "PersistentVolumeClaim"
+  namespace   = var.config.vault_namespace
+}
+
 # Depends on the transit release, not on its bootstrap: the `vault-transit-token`
 # secret is minted by a human running scripts/vault-bootstrap.sh, which needs a
 # root token that must never reach OpenTofu state. These pods therefore come up
@@ -77,6 +90,13 @@ resource "helm_release" "vault" {
   })]
 
   wait = false
+
+  lifecycle {
+    precondition {
+      condition     = local.vault_storage_compatible.vault
+      error_message = "The existing farm Vault uses another StorageClass. Keep its current class until its Raft data is migrated to new PVCs."
+    }
+  }
 
   depends_on = [
     helm_release.vault_pki,

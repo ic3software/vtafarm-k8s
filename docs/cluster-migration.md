@@ -356,13 +356,6 @@ kubernetes-auth roles — and `scripts/vault-bootstrap.sh` recreates the rest (m
 device, the `vtafarm-api-admin` policy, the AppRole). Leases and tokens are not copied and do not
 need to be: every pod re-authenticates.
 
-If you ever do need an exact clone — a Vault whose AppRole `secret_id` must not change, say — the
-procedure is: copy `/vault/data` out of `vault-transit-0` on the old cluster into the new one
-with both transit pods scaled to zero, unseal the new transit Vault with the **old** cluster's
-Shamir keys, re-run `make vault-bootstrap TARGET=transit` with the old root token, initialize the
-new farm Vault, then `vault operator raft snapshot restore -force`. Know what you are inheriting
-before you do it.
-
 ---
 
 ## 9. Common problems

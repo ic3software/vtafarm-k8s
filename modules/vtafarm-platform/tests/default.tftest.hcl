@@ -1,5 +1,9 @@
 mock_provider "helm" {}
-mock_provider "kubernetes" {}
+mock_provider "kubernetes" {
+  mock_data "kubernetes_resources" {
+    defaults = { objects = [] }
+  }
+}
 
 run "default_topology" {
   command = plan
@@ -91,8 +95,8 @@ run "default_topology" {
   }
 
   assert {
-    condition     = yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn"
-    error_message = "The transit Vault's volume must also land on the named StorageClass."
+    condition     = length(terraform_data.vault_volume_replicas) == 0 && yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn"
+    error_message = "Transit must use the same default StorageClass as the farm."
   }
 
   # The seal stanza is what makes pod restarts unattended. Losing it would only
@@ -107,10 +111,11 @@ run "default_topology" {
 
   assert {
     condition = (
-      yamldecode(helm_release.vault_transit.values[0]).server.standalone.enabled == true &&
-      !can(yamldecode(helm_release.vault_transit.values[0]).server.ha.raft)
+      !yamldecode(helm_release.vault_transit.values[0]).server.standalone.enabled &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.replicas == 3 &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.raft.enabled
     )
-    error_message = "The transit Vault is a single standalone node, not a Raft cluster."
+    error_message = "Transit must default to three Raft peers."
   }
 
   # It is the root of the unseal chain, so it has no seal stanza of its own.
@@ -139,7 +144,7 @@ run "default_topology" {
       yamldecode(helm_release.vault_transit_pki.values[0]).networkPolicy.enabled == true &&
       yamldecode(helm_release.vault_transit_pki.values[0]).networkPolicy.allowFromNamespace == "vault"
     )
-    error_message = "Only the farm namespace may reach the transit Vault."
+    error_message = "Transit client access must be limited to the farm namespace."
   }
 }
 
@@ -243,7 +248,7 @@ run "keeping_hcloud_default_leaves_its_class_alone" {
       !strcontains(helm_release.vault.values[0], "storageClass:") &&
       !strcontains(helm_release.vault_transit.values[0], "storageClass:")
     )
-    error_message = "An empty storage_class must omit storageClass, not emit a blank one."
+    error_message = "Both Vaults must defer to the cluster default when storage_class is empty."
   }
 }
 
@@ -271,5 +276,253 @@ run "rejects_sharing_one_namespace" {
     }
   }
 
+  expect_failures = [var.config]
+}
+
+run "reject_unrecognized_transit_workload" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", transit_replicas = 1 }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_servers
+    values = { objects = [{ metadata = { name = "vault-transit" }, spec = { replicas = 1 } }] }
+  }
+  expect_failures = [helm_release.vault_transit]
+}
+
+run "single_transit_uses_raft" {
+  command = plan
+
+  variables {
+    config = {
+      cluster_name     = "rke2-vtafarm-dev"
+      transit_replicas = 1
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.enabled &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.raft.enabled &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.replicas == 1 &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.disruptionBudget.maxUnavailable == 0 &&
+      length(regexall("retry_join \\{", helm_release.vault_transit.values[0])) == 1 &&
+      strcontains(helm_release.vault_transit.values[0], "storage \"raft\"") &&
+      yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn" &&
+      yamldecode(helm_release.vault.values[0]).server.ha.replicas == 3
+    )
+    error_message = "One Transit voter must use Raft on the shared class independently of farm size."
+  }
+}
+
+run "scale_transit_from_one_to_three" {
+  command = plan
+  variables {
+    config = {
+      cluster_name     = "rke2-vtafarm-dev"
+      transit_replicas = 3
+    }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_servers
+    values = { objects = [{ metadata = { name = "vault-transit" }, spec = { replicas = 1, template = { metadata = { labels = { "vtafarm.io/transit-storage" = "raft" } } } } }] }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_claims
+    values = { objects = [
+      { metadata = { name = "data-vault-transit-0" }, spec = { storageClassName = "longhorn" } }
+    ] }
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.replicas == 3 &&
+      yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn" &&
+      length(regexall("retry_join \\{", helm_release.vault_transit.values[0])) == 3
+    )
+    error_message = "Scale the existing Raft installation without changing its StorageClass."
+  }
+}
+
+run "transit_peer_topology" {
+  command = plan
+  variables {
+    config = {
+      cluster_name      = "rke2-vtafarm-staging"
+      transit_namespace = "transit"
+      transit_replicas  = 5
+    }
+  }
+
+  assert {
+    condition = (
+      yamldecode(helm_release.vault_transit.values[0]).fullnameOverride == "vault-transit" &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.replicas == 5 &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.raft.setNodeId &&
+      yamldecode(helm_release.vault_transit.values[0]).server.ha.disruptionBudget.maxUnavailable == 1 &&
+      length(regexall("retry_join \\{", helm_release.vault_transit.values[0])) == 5 &&
+      alltrue([for i in range(5) : strcontains(helm_release.vault_transit.values[0], "https://vault-transit-${i}.vault-transit-internal:8200")]) &&
+      yamldecode(helm_release.vault_transit_pki.values[0]).networkPolicy.allowRaftPeers &&
+      contains(yamldecode(helm_release.vault_transit_pki.values[0]).dnsNames, "*.vault-transit-internal")
+    )
+    error_message = "Transit needs one TLS join address per voter, peer ingress and disruption protection."
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.vault_transit.values[0]).server.extraInitContainers[0].command == ["mkdir", "-p", "/vault/data/raft-storage"] &&
+      yamldecode(helm_release.vault_transit.values[0]).server.extraInitContainers[0].volumeMounts[0] == { name = "data", mountPath = "/vault/data" } &&
+      strcontains(yamldecode(helm_release.vault_transit.values[0]).server.ha.raft.config, "path = \"/vault/data/raft-storage\"")
+    )
+    error_message = "New Transit peers must create the Raft directory on their data PVC before Vault starts."
+  }
+  assert {
+    condition = (
+      !yamldecode(helm_release.vault_transit.values[0]).server.service.publishNotReadyAddresses &&
+      !strcontains(helm_release.vault_transit.values[0], "sealedcode") &&
+      yamldecode(helm_release.vault_transit.values[0]).server.extraLabels["vtafarm.io/transit-storage"] == "raft" &&
+      strcontains(helm_release.vault_transit.values[0], "/vault/data/raft-storage") &&
+      strcontains(helm_release.vault.values[0], "https://vault-transit.transit.svc:8200")
+    )
+    error_message = "The farm seal address must select ready Raft servers only."
+  }
+}
+
+run "reject_even_transit" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", transit_replicas = 2 }
+  }
+  expect_failures = [var.config]
+}
+
+run "shared_storage_override" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", storage_class = "longhorn-retain" }
+  }
+  assert {
+    condition = (
+      yamldecode(helm_release.vault.values[0]).server.dataStorage.storageClass == "longhorn-retain" &&
+      yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn-retain"
+    )
+    error_message = "Both Vaults must honor the configured StorageClass."
+  }
+}
+
+run "reject_unsafe_shrink" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", transit_replicas = 1 }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_servers
+    values = { objects = [{ metadata = { name = "vault-transit" }, spec = { replicas = 3, template = { metadata = { labels = { "vtafarm.io/transit-storage" = "raft" } } } } }] }
+  }
+  expect_failures = [helm_release.vault_transit]
+}
+
+run "reject_orphaned_transit_claim" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev" }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_claims
+    values = { objects = [{ metadata = { name = "data-vault-transit-0" }, spec = { storageClassName = "longhorn" } }] }
+  }
+  expect_failures = [helm_release.vault_transit]
+}
+
+run "independent_vault_volume_counts" {
+  command = plan
+  variables {
+    config = {
+      cluster_name                   = "staging"
+      kubeconfig_path                = "test-only"
+      vault_replicas                 = 3
+      vault_longhorn_replica_count   = 2
+      transit_namespace              = "seal"
+      transit_replicas               = 1
+      transit_longhorn_replica_count = 3
+    }
+  }
+  assert {
+    condition = (
+      length(terraform_data.vault_volume_replicas) == 1 &&
+      local.vault_volume_targets.vault == { namespace = "vault", peers = 3, copies = 2 } &&
+      local.vault_volume_targets["vault-transit"] == { namespace = "seal", peers = 1, copies = 3 } &&
+      yamldecode(helm_release.vault.values[0]).server.dataStorage.storageClass == "longhorn" &&
+      yamldecode(helm_release.vault_transit.values[0]).server.dataStorage.storageClass == "longhorn" &&
+      kubernetes_storage_class_v1.longhorn_retain.parameters.numberOfReplicas == "1" &&
+      alltrue([for option in helm_release.longhorn.set : option.value == "1" if endswith(option.name, "ReplicaCount")])
+    )
+    error_message = "Per-volume targets must not change the class, Longhorn defaults or peer counts."
+  }
+}
+
+run "transit_volume_override_only" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", kubeconfig_path = "test-only", transit_longhorn_replica_count = 2 }
+  }
+  assert {
+    condition     = length(local.vault_volume_targets) == 1 && local.vault_volume_targets["vault-transit"].copies == 2
+    error_message = "Omitting the farm count must leave its volumes untouched."
+  }
+}
+
+run "farm_volume_override_only" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", kubeconfig_path = "test-only", vault_longhorn_replica_count = 1 }
+  }
+  assert {
+    condition = (
+      length(local.vault_volume_targets) == 1 && local.vault_volume_targets.vault.copies == 1
+    )
+    error_message = "Omitting the Transit count must leave its volumes untouched."
+  }
+}
+
+run "reject_vault_class_change" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", storage_class = "another-class" }
+  }
+  override_data {
+    target = data.kubernetes_resources.vault_servers
+    values = { objects = [{
+      metadata = { name = "vault" }
+      spec     = { volumeClaimTemplates = [{ metadata = { name = "data" }, spec = { storageClassName = "longhorn" } }] }
+    }] }
+  }
+  expect_failures = [helm_release.vault]
+}
+
+run "reject_raft_claim_class_change" {
+  command = plan
+  variables {
+    config = { cluster_name = "dev", storage_class = "another-class" }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_servers
+    values = { objects = [{ metadata = { name = "vault-transit" }, spec = { replicas = 3, template = { metadata = { labels = { "vtafarm.io/transit-storage" = "raft" } } } } }] }
+  }
+  override_data {
+    target = data.kubernetes_resources.transit_claims
+    values = { objects = [{ metadata = { name = "data-vault-transit-2" }, spec = { storageClassName = "longhorn" } }] }
+  }
+  expect_failures = [helm_release.vault_transit]
+}
+
+run "reject_invalid_volume_replica_counts" {
+  command = plan
+  variables {
+    config = {
+      cluster_name                   = "dev"
+      vault_longhorn_replica_count   = 0
+      transit_longhorn_replica_count = 1.5
+    }
+  }
   expect_failures = [var.config]
 }

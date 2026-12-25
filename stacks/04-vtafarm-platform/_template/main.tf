@@ -17,7 +17,8 @@ module "platform" {
   source = "../../../modules/vtafarm-platform"
 
   config = {
-    cluster_name = local.cluster_name
+    cluster_name    = local.cluster_name
+    kubeconfig_path = abspath(pathexpand(local.kubeconfig_path))
 
     cert_manager_version  = var.cert_manager_version
     trust_manager_version = var.trust_manager_version
@@ -38,14 +39,17 @@ module "platform" {
     longhorn_backup_schedule      = var.longhorn_backup_schedule
     longhorn_backup_retention     = var.longhorn_backup_retention
 
-    vault_chart_version = var.vault_chart_version
-    vault_namespace     = var.vault_namespace
-    vault_replicas      = var.vault_replicas
-    vault_data_size     = var.vault_data_size
-    vault_ca_bundle     = local.vault_ca_bundle
+    vault_chart_version          = var.vault_chart_version
+    vault_namespace              = var.vault_namespace
+    vault_replicas               = var.vault_replicas
+    vault_data_size              = var.vault_data_size
+    vault_longhorn_replica_count = var.vault_longhorn_replica_count
+    vault_ca_bundle              = local.vault_ca_bundle
 
-    transit_namespace = var.transit_namespace
-    transit_data_size = var.transit_data_size
+    transit_namespace              = var.transit_namespace
+    transit_replicas               = var.transit_replicas
+    transit_data_size              = var.transit_data_size
+    transit_longhorn_replica_count = var.transit_longhorn_replica_count
 
     storage_class = var.storage_class
   }
