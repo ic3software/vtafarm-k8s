@@ -415,8 +415,9 @@ schedulable. Go straight to [reboot the selected node](#reboot-the-selected-node
   Keep an etcd majority online throughout (at least two of three). Check for node-local
   volumes and stop if a workload cannot move safely. Leave the other servers untouched.
 - **Staging or production** — Confirm space for pods and Longhorn replicas. If a farm
-  Vault pod will move, its budget must allow an eviction. If this node hosts
-  `vault-transit-0`, be ready to [unseal transit](#unseal-transit) after it moves.
+  Vault pod will move, its budget must allow an eviction. For `vault-transit-*`, check
+  [volume placement](vault.md#check-volume-placement) before draining.
+  [Unseal each restarted peer](#unseal-transit) before moving to another node.
 
 Drain only the approved node.
 
@@ -590,22 +591,23 @@ For detached volumes marked `unknown`, confirm all expected replicas are healthy
 
 ## Unseal transit
 
-**On your laptop**, wait for `vault-transit-0` to be Running, then check its status.
+[Recover each restarted peer](vault-upgrade.md#rolling-maintenance) before continuing.
+Select the affected pod and wait until it is Running.
 
 ```bash
-kubectl -n vault-transit get pod vault-transit-0 -o wide
-kubectl -n vault-transit exec vault-transit-0 -- vault status
+kubectl -n vault-transit get pods -o wide
+kubectl -n vault-transit exec "${PEER:?set PEER to the restarted pod name}" -- vault status
 ```
 
-If `Sealed` is false, you are done. If initialized and sealed, run this command three times.
-Enter a different share at each [hidden prompt](https://developer.hashicorp.com/vault/docs/commands/operator/unseal).
+If Transit is uninitialized, stop. Do not initialize it again. If initialized and sealed,
+run this command three times. Enter a different share at each
+[hidden prompt](https://developer.hashicorp.com/vault/docs/commands/operator/unseal).
 
 ```bash
-kubectl -n vault-transit exec -it vault-transit-0 -- vault operator unseal
+kubectl -n vault-transit exec -it "$PEER" -- vault operator unseal
 ```
 
 Farm Vault unseals automatically. Wait for `make vault-check CLUSTER="$CLUSTER"` to pass.
-If transit reports that it is uninitialized, stop. Do not initialize it again.
 
 ## Install security fixes and routine upgrades
 

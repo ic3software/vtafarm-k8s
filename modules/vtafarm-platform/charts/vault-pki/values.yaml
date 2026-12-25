@@ -20,7 +20,8 @@ ipAddresses:
 
 networkPolicy:
   enabled: false
-  # Only this namespace may reach the Vault API port.
+  allowRaftPeers: false
+  # Client access is limited to this namespace.
   allowFromNamespace: ""
   port: 8200
 

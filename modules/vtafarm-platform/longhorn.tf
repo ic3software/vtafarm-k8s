@@ -160,3 +160,34 @@ resource "kubernetes_storage_class_v1" "longhorn_retain" {
 
   depends_on = [helm_release.longhorn]
 }
+
+# StatefulSet volumeClaimTemplates are immutable. Retained PVCs can also
+# outlive their StatefulSet.
+locals {
+  vault_live_storage = {
+    vault = {
+      name    = "vault"
+      servers = data.kubernetes_resources.vault_servers.objects
+      claims  = data.kubernetes_resources.vault_claims.objects
+    }
+    transit = {
+      name    = "vault-transit"
+      servers = data.kubernetes_resources.transit_servers.objects
+      claims  = data.kubernetes_resources.transit_claims.objects
+    }
+  }
+  vault_storage_compatible = {
+    for role, live in local.vault_live_storage : role => (
+      alltrue([for server in live.servers : alltrue([
+        for template in try(server.spec.volumeClaimTemplates, []) :
+        try(template.spec.storageClassName, "") == var.config.storage_class
+        if template.metadata.name == "data"
+      ]) if server.metadata.name == live.name]) &&
+      alltrue([
+        for claim in live.claims :
+        var.config.storage_class == "" || try(claim.spec.storageClassName, "") == var.config.storage_class
+        if can(regex("^data-${live.name}-[0-9]+$", claim.metadata.name))
+      ])
+    )
+  }
+}

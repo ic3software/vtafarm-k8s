@@ -70,7 +70,10 @@ what makes a farm safe enough to run vtafarm on. See [docs/vault.md](docs/vault.
 ### Downstream cluster — RKE2 + the vtafarm platform
 
 The farm Vault stores the master seed of every VTA. It cannot unseal itself after a restart, so
-a second Vault does that for it. This transit Vault runs on one node and holds one key:
+a second Vault does that for it. Transit always uses Raft. Set `transit_replicas` in stack 04
+to choose the number of peers. The default is three, with one peer per node. Use one for
+single-node Dev. See [scaling](docs/vault.md#scaling-the-peers) and
+[rolling maintenance](docs/vault-upgrade.md#rolling-maintenance).
 
 ```text
                           internet
@@ -97,7 +100,7 @@ a second Vault does that for it. This transit Vault runs on one node and holds o
   │                          ▼                              │
   │   ┌───────────────────────────────────────────┐         │
   │   │ namespace vault-transit                   │         │
-  │   │   vault-transit-0   holds `autounseal`    │         │
+  │   │   3 Raft peers hold `autounseal`          │         │
   │   │   Shamir-sealed, unsealed by hand         │         │
   │   │   NetworkPolicy: reachable from ns/vault  │         │
   │   └───────────────────────────────────────────┘         │
@@ -389,6 +392,11 @@ Fill in the Longhorn backup bucket and S3 credential pair. Reuse the private buc
 the default `longhorn/<cluster-name>` prefix keeps each downstream cluster separate. The other
 defaults install Vault and schedule Longhorn volume backups for `00:00 UTC` every day.
 
+Choose `vault_replicas` and `transit_replicas` independently. Both use Raft and default
+to three peers. For a single-node cluster, set both to 1 and set
+`vault_longhorn_replica_count` and `transit_longhorn_replica_count` to 1 as well.
+See [Vault storage](docs/vault.md#vault-storage) for volume placement.
+
 ```bash
 make init-vtafarm-platform  CLUSTER=rke2-vtafarm-production
 make apply-vtafarm-platform CLUSTER=rke2-vtafarm-production
@@ -400,8 +408,8 @@ This takes **5–10 minutes**.
 make vault-status CLUSTER=rke2-vtafarm-production
 ```
 
-**Both Vaults start sealed, and a sealed Vault reports itself as not ready.** The transit pod
-shows `0/1`. The farm pods stay in `CreateContainerConfigError`, because they wait for a secret
+**Both Vaults start sealed, and a sealed Vault reports itself as not ready.** Transit pods
+show `0/1`. The farm pods stay in `CreateContainerConfigError`, because they wait for a secret
 that does not exist yet. This is the expected state after this apply. It is not a failure.
 
 Initializing and unsealing a Vault produces recovery keys and root tokens. These must never be
@@ -424,6 +432,9 @@ export KUBECONFIG=$PWD/stacks/03-rke2-clusters/clusters/rke2-vtafarm-production/
    ```bash
    kubectl exec -it -n vault-transit vault-transit-0 -- vault operator unseal
    ```
+
+   After the first peer becomes active, unseal each remaining `vault-transit-N`
+   with the same shares as it joins. Initialize only peer 0.
 
 3. Create the unseal token for the farm Vault. Paste the root token from
    `vault-init-transit.json` after the `=`:
@@ -605,7 +616,7 @@ and [troubleshooting](docs/troubleshooting.md#rke2-kubectl-returns-unauthorized)
 
 | Document | Covers |
 | --- | --- |
-| [docs/testing.md](docs/testing.md) | health checks, detailed verification, the HA failover test |
+| [docs/testing.md](docs/testing.md) | health checks, Rancher HA and the [Staging Transit failover drill](docs/testing.md#transit-failover-drill-in-staging) |
 | [docs/operations.md](docs/operations.md) | day-2 `make` targets, kubeconfig contexts, adding nodes, what is backed up |
 | [docs/remote-state.md](docs/remote-state.md) | where state and tfvars live, locking, and how a second operator joins |
 | [docs/backup-restore.md](docs/backup-restore.md) | disaster recovery, four failure scenarios, and a drill |

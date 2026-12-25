@@ -1,4 +1,4 @@
-# Transit Vault: single node, file storage, no seal stanza.
+# Transit Vault: Shamir seal with integrated storage.
 #
 # Its only job is to hold the `autounseal` transit key the farm Vault unseals
 # against. It stores no tenant data. It is itself Shamir-sealed and unsealed by
@@ -8,8 +8,6 @@
 # cluster: the token that unwraps the farm's root key lives here too. It
 # protects data at rest and removes the manual unseal on every pod restart.
 
-# Pins the service to vault-transit.${namespace}.svc, which is what the farm
-# Vault's seal stanza points at.
 fullnameOverride: vault-transit
 
 global:
@@ -22,9 +20,23 @@ injector:
 
 ui:
   enabled: true
+  publishNotReadyAddresses: false
 
 server:
   priorityClassName: ${priority_class_name}
+
+  # Only the migrated PVC already has the Raft directory.
+  extraInitContainers:
+    - name: prepare-raft-storage
+      image: busybox:1.37.0
+      command: ["mkdir", "-p", "/vault/data/raft-storage"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: data
+          mountPath: /vault/data
 
   # No Kubernetes auth here, so no TokenReview, so no delegation needed. This
   # Vault answers exactly one caller, over token auth.
@@ -58,17 +70,42 @@ server:
       mountPath: /vault/userconfig/vault-transit-tls
       readOnly: true
 
+  extraLabels:
+    vtafarm.io/transit-storage: raft
+
+  service:
+    publishNotReadyAddresses: false
+
   standalone:
+    enabled: false
+  ha:
     enabled: true
-    config: |
-      ui = true
+    replicas: ${replicas}
+    disruptionBudget:
+      enabled: true
+      maxUnavailable: ${replicas == 1 ? 0 : 1}
+    raft:
+      enabled: true
+      setNodeId: true
+      config: |
+        ui = true
+        disable_mlock = true
 
-      listener "tcp" {
-        address       = "[::]:8200"
-        tls_cert_file = "/vault/userconfig/vault-transit-tls/tls.crt"
-        tls_key_file  = "/vault/userconfig/vault-transit-tls/tls.key"
-      }
+        listener "tcp" {
+          address         = "[::]:8200"
+          cluster_address = "[::]:8201"
+          tls_cert_file   = "/vault/userconfig/vault-transit-tls/tls.crt"
+          tls_key_file    = "/vault/userconfig/vault-transit-tls/tls.key"
+        }
 
-      storage "file" {
-        path = "/vault/data"
-      }
+        storage "raft" {
+          path = "/vault/data/raft-storage"
+%{ for index in range(replicas) ~}
+          retry_join {
+            leader_api_addr     = "https://vault-transit-${index}.vault-transit-internal:8200"
+            leader_ca_cert_file = "/vault/userconfig/vault-transit-tls/ca.crt"
+          }
+%{ endfor ~}
+        }
+
+        service_registration "kubernetes" {}

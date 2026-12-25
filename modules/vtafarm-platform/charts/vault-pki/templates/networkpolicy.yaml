@@ -21,4 +21,18 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.port }}
+    {{- if .Values.networkPolicy.allowRaftPeers }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vault
+              app.kubernetes.io/instance: vault-transit
+              component: server
+              vtafarm.io/transit-storage: raft
+      ports:
+        - protocol: TCP
+          port: 8200
+        - protocol: TCP
+          port: 8201
+    {{- end }}
 {{- end }}

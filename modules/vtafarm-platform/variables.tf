@@ -1,7 +1,8 @@
 variable "config" {
   description = "Non-secret configuration for the vtafarm platform layer on one downstream RKE2 cluster."
   type = object({
-    cluster_name = string
+    cluster_name    = string
+    kubeconfig_path = optional(string)
 
     cert_manager_version  = optional(string, "v1.21.1")
     trust_manager_version = optional(string, "v0.25.0")
@@ -14,9 +15,7 @@ variable "config" {
       "block-for-eviction-if-contains-last-replica",
     )
     longhorn_replica_auto_balance = optional(string, "disabled")
-    # Longhorn owns the default class, so Vault's PVCs land on it without every
-    # chart naming it. hcloud-volumes stays available by name.
-    longhorn_default_class = optional(bool, true)
+    longhorn_default_class        = optional(bool, true)
 
     longhorn_backup_enabled       = optional(bool, false)
     longhorn_backup_s3_endpoint   = optional(string, "")
@@ -28,19 +27,21 @@ variable "config" {
     longhorn_backup_schedule      = optional(string, "0 0 * * *")
     longhorn_backup_retention     = optional(number, 30)
 
-    vault_chart_version = optional(string, "0.33.0")
-    vault_namespace     = optional(string, "vault")
-    vault_replicas      = optional(number, 3)
-    vault_data_size     = optional(string, "10Gi")
+    vault_chart_version          = optional(string, "0.33.0")
+    vault_namespace              = optional(string, "vault")
+    vault_replicas               = optional(number, 3)
+    vault_data_size              = optional(string, "10Gi")
+    vault_longhorn_replica_count = optional(number)
     # Public CA bundle. Root stacks normally leave this unset and provide the
     # git-ignored stacks/04.../clusters/<cluster>/vault-ca.crt file instead.
     vault_ca_bundle = optional(string)
 
-    transit_namespace = optional(string, "vault-transit")
-    transit_data_size = optional(string, "1Gi")
+    transit_namespace              = optional(string, "vault-transit")
+    transit_replicas               = optional(number, 3)
+    transit_data_size              = optional(string, "1Gi")
+    transit_longhorn_replica_count = optional(number)
 
-    # Empty means "whatever the cluster default is". Naming it explicitly is
-    # better for a secrets store: the PVC then survives a change of default.
+    # Keep existing installations on their original class until explicitly migrated.
     storage_class = optional(string, "longhorn")
   })
 
@@ -49,12 +50,25 @@ variable "config" {
     error_message = "cluster_name must be a lowercase DNS-safe name."
   }
 
+  validation {
+    condition     = contains([1, 3, 5, 7], var.config.transit_replicas)
+    error_message = "transit_replicas must be 1, 3, 5 or 7, with one schedulable node per peer."
+  }
+
   # The vault chart's pod anti-affinity is HARD (one pod per node), so more
   # replicas than nodes leaves the extras Pending forever. Raft also wants an
   # odd count for quorum, exactly like the k3s etcd cluster in stack 01.
   validation {
     condition     = var.config.vault_replicas >= 1 && var.config.vault_replicas % 2 == 1 && var.config.vault_replicas <= 7
     error_message = "vault_replicas must be an odd number between 1 and 7 so Raft has quorum."
+  }
+
+  validation {
+    condition = alltrue([
+      for count in [var.config.vault_longhorn_replica_count, var.config.transit_longhorn_replica_count] :
+      count == null ? true : contains([1, 2, 3, 4, 5], count)
+    ])
+    error_message = "Vault and Transit Longhorn replica counts must be integers from 1 to 5."
   }
 
   validation {

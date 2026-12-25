@@ -71,9 +71,10 @@ see [RKE2 node pools](rke2-node-pools.md).
 
 Stacks 01 to 05 add no storage line to the Hetzner bill. Longhorn uses the NVMe disks of the
 farm nodes and does not attach Cloud Volumes, so the Vault, Vault transit and PostgreSQL PVCs
-use disk space on machines that you already pay for. The cost is that each volume is stored
-`longhorn_replica_count` times. This is why that count defaults to one. The management cluster
-has no persistent volumes at all.
+use disk space on machines that you already pay for. The default and PostgreSQL classes use
+`longhorn_replica_count`. The [Vault volume overrides](vault.md#vault-storage)
+can increase copies after attachment. For each Vault, multiply peer count by volume size and copies
+per volume to budget scheduled capacity. The management cluster has no persistent volumes.
 
 ### Cloud Volumes: stack 06 only
 

@@ -76,6 +76,38 @@ Restoring from a backup is a separate drill. See [backup-restore.md](backup-rest
 
 ---
 
+## Transit failover drill in Staging
+
+Use the downstream Staging cluster with three healthy voters in each Vault. Verify the
+[backups and unseal shares](vault-upgrade.md#before-you-start) and
+[volume placement](vault.md#check-volume-placement) first. Pause other maintenance.
+
+```bash
+export CLUSTER=rke2-vtafarm-staging
+export KUBECONFIG="$PWD/stacks/03-rke2-clusters/clusters/$CLUSTER/kubeconfig.yaml"
+kubectl config current-context
+make vault-check CLUSTER="$CLUSTER"
+```
+
+1. Identify the active Transit peer and record its UID. Request a normal eviction in
+   `vault-transit` with that UID as a precondition. Respect the disruption budget.
+   Leave the replacement sealed for this drill.
+2. Confirm the two remaining peers have one leader, can decrypt a test ciphertext
+   and are the only ready endpoints for the `vault-transit` Service. Expect
+   `make vault-check` to fail while the third peer is sealed.
+3. Only if all three farm voters are healthy, evict **one farm standby** using its UID.
+   Verify a new UID, automatic unseal with `vault status` and a healthy standby
+   connection. Farm pod readiness alone cannot confirm unseal.
+4. [Unseal the replacement Transit peer](vault-upgrade.md#rolling-maintenance) with the
+   original shares. Verify three healthy Transit voters and one leader, then require
+   `make vault-check CLUSTER="$CLUSTER"` to pass.
+
+On any unexpected fault, stop evictions and restore Transit health. This drill tests
+a single pod failure. A host or Longhorn instance manager failure can affect several
+volumes at once.
+
+---
+
 ## Observability verification
 
 After enabling stack 06:
