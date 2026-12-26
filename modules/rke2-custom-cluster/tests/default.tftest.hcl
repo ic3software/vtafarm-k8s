@@ -310,6 +310,21 @@ run "dev_workers_without_load_balancer" {
   }
 
   assert {
+    condition = alltrue([
+      for config in values(local.node_user_data) : alltrue([
+        for destination, source in {
+          "/etc/apt/apt.conf.d/52longhorn-storage" = "52longhorn-storage"
+          "/etc/needrestart/conf.d/longhorn.conf"  = "longhorn.conf"
+          } : one([
+            for entry in yamldecode(config).write_files : entry.content
+            if entry.path == destination && entry.owner == "root:root" && entry.permissions == "0644"
+        ]) == file("${path.module}/templates/${source}")
+      ])
+    ])
+    error_message = "Every server and worker must install both Longhorn update policies unchanged."
+  }
+
+  assert {
     condition = (
       one([for plugin in yamldecode(local.chart_values).rke2-coredns.servers[0].plugins : plugin.parameters if plugin.name == "import"]) == "/etc/coredns/farm/*.rules" &&
       yamldecode(local.chart_values).rke2-coredns.extraVolumes[0].configMap.optional &&

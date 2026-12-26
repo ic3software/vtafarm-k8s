@@ -1,0 +1,5 @@
+Unattended-Upgrade::Package-Blacklist {
+    "open-iscsi$";
+    "libopeniscsiusr$";
+    "multipath-tools$";
+};

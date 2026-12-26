@@ -143,3 +143,17 @@ RKE2 servers and workers use single-path storage. Cloud-init masks
 `multipathd.socket` and `multipathd.service` before RKE2 registration
 to prevent multipathd from claiming Longhorn devices. It also enables
 `iscsid` for Longhorn.
+
+On first boot, cloud-init also installs two update policies. Existing nodes
+ignore changes to cloud-init user data and need a separate rollout.
+
+- `/etc/apt/apt.conf.d/52longhorn-storage` excludes `open-iscsi`, `libopeniscsiusr`
+  and `multipath-tools` from unattended upgrades. Other security updates remain enabled.
+- `/etc/needrestart/conf.d/longhorn.conf` defers automatic restarts of `iscsid`,
+  `open-iscsi`, `multipathd` and `systemd-networkd` after library updates.
+
+Schedule deferred security updates and service restarts during maintenance.
+Manual APT upgrades, including `make upgrade-packages`, bypass the unattended
+exclusions. Package scripts can restart iSCSI directly. Drain the node and confirm
+that Longhorn volumes have detached before updating these packages. Plan downtime
+for a single-node cluster.
