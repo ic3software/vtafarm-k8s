@@ -220,17 +220,27 @@ Two different jobs: patching the Ubuntu you are on, and moving to the next Ubunt
 
 ### Routine package updates
 
-`make upgrade-packages` is `apt update && apt upgrade`, sequenced across the cluster so a kernel
-update never reboots two etcd members at once. Per node:
+`make upgrade-packages` runs an unattended rolling maintenance window. It installs all
+eligible packages and can reboot without prompting. For agent-assisted updates, individual
+approvals, exclusions or single-node dev, follow [kernel-update.md](kernel-update.md).
+The separate [storage policy rollout](rke2-node-pools.md#roll-out-the-policies-to-existing-nodes)
+does not install packages.
 
-1. report what is pending, and skip the node entirely when nothing is
-2. install the packages **without draining** — apt cannot disturb the running kernel, and
-   neither k3s nor RKE2 takes its container runtime from apt
-3. only if `/var/run/reboot-required` now exists: drain, reboot, wait for `Ready`, re-check
-   etcd health, uncordon
+The K3s management cluster drains only for a reboot. Downstream RKE2 clusters with Longhorn
+drain **before every installation**, including ordinary library updates that can restart
+services. The RKE2 path requires verified SSH host keys, at least two nodes and healthy
+replicas on distinct nodes. Confirm backups, available capacity and disruption budgets first.
+Have a Vault operator available to unseal restarted Transit peers. Run one rollout at a time.
 
-This target includes routine upgrades. Packages can restart services even if the host
-stays online. Use the manual runbook above for security fixes or single-node dev.
+1. Refresh APT and preview changes. Skip a node with no changes or reboot pending.
+2. Check node, etcd, Vault (when stack 04 exists), Longhorn and device health. Drain one node
+   without forcing eviction or discarding `emptyDir`. Confirm CSI detach, idle storage
+   processes on that node and surviving replicas elsewhere.
+3. Repeat the simulation without refreshing indexes. Stop on changes or remaining iSCSI
+   sessions. Install packages, then reboot only when Ubuntu requests it.
+4. Verify etcd, `iscsid` and the multipath masks. Uncordon even if no reboot was required.
+   Wait for the original volumes and replica counts, verify direct reads on the current
+   attachment nodes and check Vault before moving on.
 
 #### Procedure
 
@@ -261,8 +271,11 @@ make kubeconfig-rke2 CLUSTER=rke2-vtafarm-production
 
 #### When it gets stuck
 
-A node that fails mid-run stays cordoned on purpose — the run aborts there instead of moving on
-to the next etcd member.
+The first failure stops the rollout. Check whether the node is still cordoned. Failures
+between drain and uncordon leave it cordoned. Failures during final recovery leave it
+schedulable. Resolve the cause and verify storage and Vault before resuming. Follow the
+[drain troubleshooting steps](kernel-update.md#if-the-drain-stalls) for blocked evictions.
+Only uncordon a healthy node that was drained for this operation.
 
 ```bash
 kubectl get nodes            # look for SchedulingDisabled
@@ -365,7 +378,7 @@ or reboot nodes.
 [ ] upgrade Rancher; rollout completes
 [ ] make status is clean
 [ ] Rancher UI reachable, downstream clusters Active
-[ ] make upgrade-packages completes on every cluster
+[ ] Ubuntu package maintenance and recovery checks pass on each selected cluster
 [ ] make upgrade-os completes successfully
 [ ] all nodes Ready and schedulable, running kernels verified
 [ ] make maintenance-check passes on each affected farm after temporary overrides are removed

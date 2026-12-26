@@ -13,6 +13,18 @@ packages:
   - nfs-common
 
 write_files:
+  - path: /etc/apt/apt.conf.d/52longhorn-storage
+    permissions: "0644"
+    owner: root:root
+    content: |
+      ${indent(6, chomp(storage_apt_config))}
+
+  - path: /etc/needrestart/conf.d/longhorn.conf
+    permissions: "0644"
+    owner: root:root
+    content: |
+      ${indent(6, chomp(storage_needrestart_config))}
+
   - path: /etc/rancher-node-bootstrap.env
     permissions: "0600"
     owner: root:root

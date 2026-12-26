@@ -272,7 +272,9 @@ locals {
       private_supervisor_url = var.config.dev && startswith(key, "worker-") ? (
         "https://${local.server_nodes[local.dev_server_key].requested_private_ip}:9345"
       ) : ""
-      bootstrap_script = file("${path.module}/templates/rancher-node-bootstrap.sh")
+      storage_apt_config         = file("${path.module}/templates/52longhorn-storage")
+      storage_needrestart_config = file("${path.module}/templates/longhorn.conf")
+      bootstrap_script           = file("${path.module}/templates/rancher-node-bootstrap.sh")
       registration_script = join(" ", concat(
         [local.registration_command],
         [for role in node.roles : "--${role}"],

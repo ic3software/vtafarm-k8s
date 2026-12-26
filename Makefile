@@ -112,6 +112,7 @@ lint: ## Check OpenTofu formatting and Markdown style
 	$(MAKE) test-vault-pki
 	$(MAKE) test-vault-volume-replicas
 	$(MAKE) test-maintenance-check
+	$(MAKE) test-storage-maintenance
 	$(MAKE) test-vta-resource-pressure
 	markdownlint-cli2
 
@@ -138,6 +139,10 @@ test-vault-volume-replicas: ## Verify per-volume Longhorn replica changes offlin
 .PHONY: test-maintenance-check
 test-maintenance-check: ## Test post-maintenance checks without cluster access
 	bash scripts/tests/maintenance-check.sh
+
+.PHONY: test-storage-maintenance
+test-storage-maintenance: ## Test storage policies and rolling upgrades without cluster access
+	bash scripts/tests/storage-maintenance.sh
 
 test-vta-resource-pressure: ## Test safe VTA pressure planning without cluster access
 	bash scripts/tests/vta-resource-pressure.sh
@@ -531,8 +536,18 @@ export TARGET_IMAGE
 upgrade-os: ## Replace nodes one at a time with TARGET_IMAGE (for example ubuntu-26.04)
 	@bash $(ROOT)/scripts/upgrade-os.sh
 
-.PHONY: upgrade-packages-check
 export CLUSTER
+.PHONY: storage-policy-check storage-policy-apply storage-policy-rollback
+storage-policy-check: check-rke2-cluster ## Check Longhorn host policies (CLUSTER=name [NODE=name])
+	@bash scripts/storage-policy.sh check
+
+storage-policy-apply: check-rke2-cluster ## Install Longhorn host policies (CLUSTER=name NODE=name|all)
+	@bash scripts/storage-policy.sh apply
+
+storage-policy-rollback: check-rke2-cluster ## Restore the previous host policy (CLUSTER=name NODE=name)
+	@bash scripts/storage-policy.sh rollback
+
+.PHONY: upgrade-packages-check
 upgrade-packages-check: ## Report pending Ubuntu updates per node (CLUSTER=name for RKE2)
 	@bash $(ROOT)/scripts/upgrade-packages.sh --check
 

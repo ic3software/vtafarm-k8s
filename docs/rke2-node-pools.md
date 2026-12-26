@@ -143,3 +143,68 @@ RKE2 servers and workers use single-path storage. Cloud-init masks
 `multipathd.socket` and `multipathd.service` before RKE2 registration
 to prevent multipathd from claiming Longhorn devices. It also enables
 `iscsid` for Longhorn.
+
+On first boot, cloud-init also installs two update policies. Existing nodes
+ignore changes to cloud-init user data and need a separate rollout.
+
+- `/etc/apt/apt.conf.d/52longhorn-storage` excludes `open-iscsi`, `libopeniscsiusr`
+  and `multipath-tools` from unattended upgrades. Other security updates remain enabled.
+- `/etc/needrestart/conf.d/longhorn.conf` defers automatic restarts of `iscsid`,
+  `open-iscsi`, `multipathd` and `systemd-networkd` after library updates.
+
+Schedule deferred security updates and service restarts during maintenance.
+Manual APT upgrades bypass the unattended exclusions. Package scripts can restart
+iSCSI directly. The [rolling update command](upgrade.md#routine-package-updates)
+drains RKE2 nodes and checks for detached volumes before installing packages.
+Plan downtime for a single-node cluster.
+
+### Roll out the policies to existing nodes
+
+Run these commands in the repository root with the selected cluster's kubeconfig, OpenTofu
+state access and verified SSH host keys. Use `SSH_KEY` to override the stack 01 key. The
+commands check the cluster inventory and remote hostname. They use the same two files as
+cloud-init. They do not run APT upgrades, restart services or reboot nodes.
+
+Start with the staging worker. The read-only check compares content, owner and permissions.
+The summary counts compliant nodes, nodes needing changes and failed checks. `MISSING`
+and `DIFFERENT` are normal findings and return success. Review local customizations before
+replacing them. A nonzero exit means the check could not complete or validation failed.
+Resolve those errors first. File totals include only successfully checked nodes.
+
+```bash
+cluster=rke2-vtafarm-staging
+worker="$cluster-worker-primary-1"
+make storage-policy-check CLUSTER="$cluster"
+```
+
+Install and verify the worker first. Confirm both files report `OK` and the effective
+APT exclusions and needrestart overrides pass validation.
+
+```bash
+make storage-policy-apply CLUSTER="$cluster" NODE="$worker"
+make storage-policy-check CLUSTER="$cluster" NODE="$worker"
+```
+
+After the worker passes, apply sequentially to the rest of the cluster. Matching files
+are left alone. The first failure stops the rollout. Earlier nodes keep their changes.
+
+```bash
+make storage-policy-apply CLUSTER="$cluster" NODE=all
+make storage-policy-check CLUSTER="$cluster"
+```
+
+Repeat for `rke2-vtafarm-production` with its own worker. For `rke2-vtafarm-dev`, check
+the cluster first, then use `NODE=rke2-vtafarm-dev-control-plane-primary-1` for the apply.
+Always finish with a cluster-wide check. Schedule deferred updates through the
+[package and kernel runbook](kernel-update.md).
+
+Each changed node saves its previous files under `/var/backups/vtafarm-storage-policy/`.
+A validation failure restores the previous pair. To undo the last successful change on
+one node, use the same checkout and the full node name. Rollback refuses later edits.
+A file that was originally absent will be removed. Check the result against the earlier
+inventory. Restoring the previous state may intentionally reintroduce drift.
+
+```bash
+make storage-policy-rollback CLUSTER="$cluster" NODE="$worker"
+make storage-policy-check CLUSTER="$cluster" NODE="$worker"
+```
