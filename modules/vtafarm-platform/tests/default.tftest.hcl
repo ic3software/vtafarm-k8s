@@ -133,10 +133,11 @@ run "default_topology" {
 
   assert {
     condition = (
+      yamldecode(helm_release.longhorn.values[0]).defaultSettings.nodeDiskHealthMonitoring == false &&
       yamldecode(helm_release.longhorn.values[0]).defaultSettings.nodeDrainPolicy == "block-for-eviction-if-contains-last-replica" &&
       yamldecode(helm_release.longhorn.values[0]).defaultSettings.replicaAutoBalance == "disabled"
     )
-    error_message = "Longhorn must preserve its safe drain policy and keep replica auto-balance opt-in."
+    error_message = "Disable SMART on QEMU disks, preserve safe drain policy and keep replica auto-balance opt-in."
   }
 
   assert {

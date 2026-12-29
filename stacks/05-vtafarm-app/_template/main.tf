@@ -35,6 +35,13 @@ module "app" {
     logging_query_url                   = var.logging_query_url
     placement                           = var.placement
 
+    longhorn_backup_cleanup_enabled        = var.longhorn_backup_cleanup_enabled
+    longhorn_backup_cleanup_schedule       = var.longhorn_backup_cleanup_schedule
+    longhorn_backup_cleanup_retention_days = var.longhorn_backup_cleanup_retention_days
+    longhorn_backup_cleanup_dry_run        = var.longhorn_backup_cleanup_dry_run
+    longhorn_backup_cleanup_suspend        = var.longhorn_backup_cleanup_suspend
+    longhorn_backup_cleanup_max_deletions  = var.longhorn_backup_cleanup_max_deletions
+
     vtafarm_version     = var.vtafarm_version
     vtafarm_api_version = var.vtafarm_api_version
 

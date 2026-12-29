@@ -30,8 +30,10 @@ resource "helm_release" "longhorn" {
       backupTarget                 = local.longhorn_backup_target
       backupTargetCredentialSecret = local.longhorn_backup_credential_secret
     } : {}
+    # The farm's QEMU disks expose no SMART data.
     defaultSettings = {
       allowRecurringJobWhileVolumeDetached = var.config.longhorn_backup_enabled
+      nodeDiskHealthMonitoring             = false
       nodeDrainPolicy                      = var.config.longhorn_node_drain_policy
       replicaAutoBalance                   = var.config.longhorn_replica_auto_balance
     }

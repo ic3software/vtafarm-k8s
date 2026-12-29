@@ -26,6 +26,18 @@ run "alertmanager_webhook_secret" {
   }
 
   assert {
+    condition = yamldecode(helm_release.api.values[0]).backupCleanup == {
+      enabled       = true
+      dryRun        = true
+      schedule      = "0 4 * * *"
+      suspend       = false
+      retentionDays = 30
+      maxDeletions  = 10
+    }
+    error_message = "The API cleanup worker must default to a read-only 30-day inventory at 04:00 UTC."
+  }
+
+  assert {
     condition = (
       length(kubernetes_secret_v1.alertmanager_webhook) == 1 &&
       kubernetes_secret_v1.alertmanager_webhook[0].metadata[0].name == "vtafarm-alertmanager-webhook" &&

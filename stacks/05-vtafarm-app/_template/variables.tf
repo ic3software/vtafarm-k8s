@@ -161,6 +161,42 @@ variable "placement" {
   }
 }
 
+variable "longhorn_backup_cleanup_enabled" {
+  description = "Install the tenant backup cleanup CronJob when Longhorn backups are enabled."
+  type        = bool
+  default     = true
+}
+
+variable "longhorn_backup_cleanup_schedule" {
+  description = "UTC cron schedule for the tenant backup inventory."
+  type        = string
+  default     = "0 4 * * *"
+}
+
+variable "longhorn_backup_cleanup_retention_days" {
+  description = "Days to keep an eligible backup after the first observed absence of its volume."
+  type        = number
+  default     = 30
+}
+
+variable "longhorn_backup_cleanup_dry_run" {
+  description = "Only report decisions. No backup annotations or deletions are permitted in dry run."
+  type        = bool
+  default     = true
+}
+
+variable "longhorn_backup_cleanup_suspend" {
+  description = "Pause new cleanup runs without removing the CronJob."
+  type        = bool
+  default     = false
+}
+
+variable "longhorn_backup_cleanup_max_deletions" {
+  description = "Maximum backup volumes to delete per cleanup run."
+  type        = number
+  default     = 10
+}
+
 variable "vtafarm_version" {
   description = "Published chart version of the frontend. Its appVersion is the image tag."
   type        = string

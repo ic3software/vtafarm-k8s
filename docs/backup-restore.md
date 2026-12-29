@@ -176,6 +176,47 @@ kubectl -n cattle-system scale deploy rancher --replicas=3
 
 ## 4. Longhorn — the farm's volumes
 
+The farm's QEMU disks expose no SMART data. Stack 04 disables Longhorn's node disk health
+monitoring. Volume health and the daily backup schedule remain independent.
+
+### Tenant backup cleanup
+
+In staging and production, the stack 05 API chart runs `/app/backup-cleanup` from the API
+image at 04:00 UTC in `longhorn-system` with a dedicated ServiceAccount. Select a published
+`vtafarm_api_version` containing the worker. Dev runs locally alongside placement, with
+`LONGHORN_BACKUP_CLEANUP_*` settings in the API's `.env`. It defaults to dry run.
+
+The worker compares the default target's daily BackupVolumes with all Longhorn volumes,
+including detached ones. The daily job's 30-backup count is separate from the cleanup grace
+period of 30 days. Only VTA and Full Stack PVCs in numbered tenant namespaces qualify.
+The worker skips unmatched metadata, reused PVC names, and system resources such as Vault.
+
+**Dry run is the default.** Its Role can only read Longhorn resources. A `mark` line describes
+a candidate. No clock starts and no backup changes in this mode. To inspect a run with the
+cluster's kubeconfig selected, set `CLEANUP_JOB` to a name from the Jobs list.
+
+```bash
+kubectl -n longhorn-system get cronjob longhorn-backup-cleanup
+kubectl -n longhorn-system get jobs --sort-by=.metadata.creationTimestamp
+kubectl -n longhorn-system logs "job/$CLEANUP_JOB"
+```
+
+Before enabling writes, review candidates and set the `vtafarm.io/backup-protected` annotation
+on any BackupVolume to keep. Confirm the backup target prefix is exclusive to this cluster.
+Setting `longhorn_backup_cleanup_dry_run = false` grants permission to mark and delete
+BackupVolumes, including **all remote backups for each deleted volume**. The first write
+records `vtafarm.io/orphaned-at` and the latest backup name. A new backup restarts the clock.
+A returning volume or a protected claim clears the mark on the next writable scan. Expired
+candidates are checked again before deletion, up to 10 per run. Marks persist while paused.
+
+Set `longhorn_backup_cleanup_suspend = true` to pause new runs or
+`longhorn_backup_cleanup_enabled = false` to remove cleanup and its RBAC. Keep
+`longhorn_backup_enabled` enabled in stack 04 for daily backups. For older stack 05 roots,
+copy the cleanup inputs in `variables.tf` and `main.tf` from the template before overriding
+defaults. Preserve the root's module source path.
+
+### Identify the volume
+
 ```bash
 export KUBECONFIG=$PWD/stacks/03-rke2-clusters/clusters/<cluster>/kubeconfig.yaml
 
