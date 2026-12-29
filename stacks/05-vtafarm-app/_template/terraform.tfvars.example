@@ -62,6 +62,14 @@ placement = {
   worker_memory_limit   = "256Mi"
 }
 
+# Cleanup is independent of the recurring job count. Dry runs are read-only.
+longhorn_backup_cleanup_enabled        = true
+longhorn_backup_cleanup_schedule       = "0 4 * * *"
+longhorn_backup_cleanup_retention_days = 30
+longhorn_backup_cleanup_dry_run        = true
+longhorn_backup_cleanup_suspend        = false
+longhorn_backup_cleanup_max_deletions  = 10
+
 # --- Versions --------------------------------------------------------------
 # The release this farm runs. Each chart's appVersion is its image tag, so
 # these two numbers pin the images too.

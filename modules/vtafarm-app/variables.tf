@@ -64,6 +64,13 @@ variable "config" {
       worker_memory_limit     = optional(string, "256Mi")
     }), {})
 
+    longhorn_backup_cleanup_enabled        = optional(bool, true)
+    longhorn_backup_cleanup_schedule       = optional(string, "0 4 * * *")
+    longhorn_backup_cleanup_retention_days = optional(number, 30)
+    longhorn_backup_cleanup_dry_run        = optional(bool, true)
+    longhorn_backup_cleanup_suspend        = optional(bool, false)
+    longhorn_backup_cleanup_max_deletions  = optional(number, 10)
+
     # The published versions this farm runs. Each chart's appVersion is its
     # image tag, so these two numbers pin everything.
     vtafarm_version     = string
@@ -97,6 +104,14 @@ variable "config" {
   validation {
     condition     = can(regex("^[A-Za-z0-9+/]{43}=$", var.config.farm_signing_key))
     error_message = "farm_signing_key must be a base64-encoded 32-byte Ed25519 seed."
+  }
+
+  validation {
+    condition = alltrue([
+      for n in [var.config.longhorn_backup_cleanup_retention_days, var.config.longhorn_backup_cleanup_max_deletions] :
+      n >= 1 && floor(n) == n
+    ])
+    error_message = "Cleanup retention days and maximum deletions must be positive integers."
   }
 
   validation {

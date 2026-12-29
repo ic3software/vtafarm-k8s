@@ -28,6 +28,14 @@ resource "helm_release" "api" {
       farmDID       = var.config.farm_did
       trustTaskBase = "https://${local.api_host}/trust-task"
     }
+    backupCleanup = {
+      enabled       = var.config.longhorn_backup_cleanup_enabled
+      schedule      = var.config.longhorn_backup_cleanup_schedule
+      retentionDays = var.config.longhorn_backup_cleanup_retention_days
+      dryRun        = var.config.longhorn_backup_cleanup_dry_run
+      suspend       = var.config.longhorn_backup_cleanup_suspend
+      maxDeletions  = var.config.longhorn_backup_cleanup_max_deletions
+    }
     placement = {
       mode                   = var.config.placement.mode
       canarySessionIDs       = join(",", var.config.placement.canary_session_ids)
