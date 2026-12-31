@@ -483,7 +483,7 @@ run "tenant_alerts_and_webhook" {
 
   assert {
     condition = (
-      length(yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules) == 8 &&
+      length(yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules) == 9 &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[0].alert == "VTAFarmCPUUsageHigh" &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[0].labels.audience == "tenant" &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[0]["for"] == "10m" &&
@@ -492,7 +492,23 @@ run "tenant_alerts_and_webhook" {
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[4]["for"] == "15m" &&
       yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules[7].alert == "VTAFarmComponentCrashLooping"
     )
-    error_message = "All eight tenant alert rules must be rendered."
+    error_message = "All nine tenant alert rules must be rendered."
+  }
+
+  assert {
+    condition = tolist([
+      for rule in yamldecode(helm_release.kube_prometheus_stack[0].values[0]).additionalPrometheusRulesMap["vtafarm-tenant-alerts"].groups[0].rules :
+      rule["for"] == "1h" &&
+      rule.labels == { audience = "tenant", category = "resource", resource = "cpu", severity = "warning" } &&
+      strcontains(rule.expr, "increase(container_cpu_cfs_throttled_periods_total") &&
+      strcontains(rule.expr, "increase(container_cpu_cfs_periods_total") &&
+      length(regexall("\\[24h\\]", rule.expr)) == 2 && endswith(trimspace(rule.expr), ") > 1") &&
+      strcontains(rule.expr, "group_left(label_session_id, label_app)") &&
+      strcontains(rule.annotations.summary, "24h") && strcontains(rule.annotations.description, "CPU limit") &&
+      strcontains(rule.annotations.usage_percent, "$value")
+      if rule.alert == "VTAFarmCPUThrottled"
+    ]) == tolist([true])
+    error_message = "CPU throttling must warn tenants above 1% of scheduling periods over 24h for 1h."
   }
 
   assert {

@@ -607,6 +607,35 @@ locals {
                 description = "Kubernetes has placed this component in CrashLoopBackOff for at least 3 minutes. Download the related logs to investigate the startup failure."
               }
             },
+            {
+              alert  = "VTAFarmCPUThrottled"
+              expr   = <<-PROMQL
+                100 * max by (namespace, label_session_id, label_app) (
+                  (
+                    sum by (namespace, pod) (
+                      max by (namespace, pod, container, id) (
+                        increase(container_cpu_cfs_throttled_periods_total{container!="",container!="POD"}[24h])
+                      )
+                    )
+                    /
+                    (sum by (namespace, pod) (
+                      max by (namespace, pod, container, id) (
+                        increase(container_cpu_cfs_periods_total{container!="",container!="POD"}[24h])
+                      )
+                    ) > 0)
+                  )
+                  * on (namespace, pod) group_left(label_session_id, label_app)
+                  kube_pod_labels{label_session_id!="",label_app!=""}
+                ) > 1
+              PROMQL
+              for    = "1h"
+              labels = { audience = "tenant", category = "resource", resource = "cpu", severity = "warning" }
+              annotations = {
+                summary       = "CPU throttling (last 24h)"
+                description   = "Consider raising the CPU limit."
+                usage_percent = "{{ printf \"%.1f\" $value }}"
+              }
+            },
           ]
         }]
       }
