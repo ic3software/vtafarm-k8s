@@ -191,12 +191,6 @@ variable "longhorn_backup_cleanup_suspend" {
   default     = false
 }
 
-variable "longhorn_backup_cleanup_max_deletions" {
-  description = "Maximum backup volumes to delete per cleanup run."
-  type        = number
-  default     = 10
-}
-
 variable "vtafarm_version" {
   description = "Published chart version of the frontend. Its appVersion is the image tag."
   type        = string

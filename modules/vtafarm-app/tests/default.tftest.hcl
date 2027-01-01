@@ -32,7 +32,6 @@ run "alertmanager_webhook_secret" {
       schedule      = "0 4 * * *"
       suspend       = false
       retentionDays = 30
-      maxDeletions  = 10
     }
     error_message = "The API cleanup worker must default to a read-only 30-day inventory at 04:00 UTC."
   }
