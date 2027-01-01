@@ -34,7 +34,6 @@ resource "helm_release" "api" {
       retentionDays = var.config.longhorn_backup_cleanup_retention_days
       dryRun        = var.config.longhorn_backup_cleanup_dry_run
       suspend       = var.config.longhorn_backup_cleanup_suspend
-      maxDeletions  = var.config.longhorn_backup_cleanup_max_deletions
     }
     placement = {
       mode                   = var.config.placement.mode

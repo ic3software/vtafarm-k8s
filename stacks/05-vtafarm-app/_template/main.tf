@@ -40,7 +40,6 @@ module "app" {
     longhorn_backup_cleanup_retention_days = var.longhorn_backup_cleanup_retention_days
     longhorn_backup_cleanup_dry_run        = var.longhorn_backup_cleanup_dry_run
     longhorn_backup_cleanup_suspend        = var.longhorn_backup_cleanup_suspend
-    longhorn_backup_cleanup_max_deletions  = var.longhorn_backup_cleanup_max_deletions
 
     vtafarm_version     = var.vtafarm_version
     vtafarm_api_version = var.vtafarm_api_version

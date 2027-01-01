@@ -206,8 +206,8 @@ on any BackupVolume to keep. Confirm the backup target prefix is exclusive to th
 Setting `longhorn_backup_cleanup_dry_run = false` grants permission to mark and delete
 BackupVolumes, including **all remote backups for each deleted volume**. The first write
 records `vtafarm.io/orphaned-at` and the latest backup name. A new backup restarts the clock.
-A returning volume or a protected claim clears the mark on the next writable scan. Expired
-candidates are checked again before deletion, up to 10 per run. Marks persist while paused.
+A returning volume or a protected claim clears the mark on the next writable scan. Each run
+rechecks every expired candidate before deletion. Marks persist while paused.
 
 Set `longhorn_backup_cleanup_suspend = true` to pause new runs or
 `longhorn_backup_cleanup_enabled = false` to remove cleanup and its RBAC. Keep
