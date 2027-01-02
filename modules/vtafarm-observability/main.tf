@@ -111,6 +111,14 @@ locals {
     prometheus = {
       enabled = true
       ingress = { enabled = false }
+      additionalPodMonitors = [{
+        name              = "rke2-traefik"
+        namespaceSelector = { matchNames = ["kube-system"] }
+        selector = {
+          matchLabels = { "app.kubernetes.io/name" = "rke2-traefik" }
+        }
+        podMetricsEndpoints = [{ port = "metrics", path = "/metrics" }]
+      }]
       thanosService = {
         enabled = var.config.thanos_enabled
         type    = "ClusterIP"

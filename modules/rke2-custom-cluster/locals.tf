@@ -230,6 +230,30 @@ locals {
   chart_values = yamlencode({
     rke2-coredns = yamldecode(file("${path.module}/templates/farm-coredns-values.yaml"))
     rke2-traefik = merge({
+      logs = {
+        access = {
+          enabled = true
+          format  = "json"
+          # A fast 200 at the origin can still be slow at the edge. Keep every
+          # request, but omit paths, query strings, client IDs and credentials.
+          fields = {
+            general = {
+              defaultmode = "drop"
+              names = { for field in [
+                "StartUTC", "RequestHost", "RequestMethod", "entryPointName",
+                "RouterName", "ServiceName", "DownstreamStatus", "OriginStatus",
+                "Duration", "OriginDuration", "Overhead", "RetryAttempts",
+                "RequestContentSize", "DownstreamContentSize", "OriginContentSize",
+                "TLSVersion", "TLSCipher",
+              ] : field => "keep" }
+            }
+            headers = {
+              defaultmode = "drop"
+              names       = { "Cf-Ray" = "keep", Upgrade = "keep" }
+            }
+          }
+        }
+      }
       ingressClass = {
         isDefaultClass = true
       }
