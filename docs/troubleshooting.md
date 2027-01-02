@@ -350,3 +350,48 @@ make destroy
 # check the Hetzner Console for leftover Volumes (Retain-policy PVs are not OpenTofu-managed)
 make apply
 ```
+
+## Downstream RKE2 ingress latency
+
+In the affected cluster, open **Admin → Traffic & Performance**. Use UTC and include a
+few minutes on both sides of the incident. Check Diagnostics for missing scrapes and
+public probe failures, then open related requests. Include fast successes. A request may
+finish seconds after its StartUTC, so widen the range if needed.
+
+In Prometheus, compare healthy targets with Ready Traefik pods (including idle workers).
+Check websecure request rate, open connections and P95 by service.
+
+```promql
+sum(up{namespace="kube-system",pod=~"rke2-traefik-.+",endpoint="metrics"})
+sum(rate(traefik_entrypoint_requests_total{entrypoint="websecure",protocol!="websocket"}[2m]))
+sum by (entrypoint) (traefik_open_connections)
+histogram_quantile(0.95, sum by (le, service) (rate(traefik_service_request_duration_seconds_bucket{protocol!="websocket"}[5m])))
+```
+
+Open connections include WebSockets. In **Access logs**, select **WebSocket** to
+inspect upgrade attempts, including rejected handshakes. An upgraded connection's
+duration covers its lifetime. A 720 s Mediator session can reflect routine reconnects.
+Status 0 means Traefik recorded no HTTP status. Check the Mediator log for a matching
+101 before concluding that the upgrade succeeded. **All** also includes unclassified
+Mediator GETs with zero statuses and sizes from logs missing the Upgrade header.
+
+In Loki, match the hostname, UTC start and optional request Cf-Ray header against the
+Cloudflare event. Direct ingress requests may have no Ray ID. Kubernetes Service calls
+can bypass ingress entirely. Check Alloy health before interpreting missing logs.
+
+```logql
+{namespace="kube-system",container="rke2-traefik"} | json | RequestHost="dids.firstperson.dev" | __error__=""
+```
+
+- Slow Cloudflare origin, short Duration and OriginDuration (both in nanoseconds) suggest
+  checking the network, Hetzner LB connections, target health, TLS setup and return path.
+  A 525 can happen before HTTP logging. TCP health checks only confirm connectivity.
+  Missing LB samples alone cannot establish a fault.
+- High Duration with low OriginDuration warrants checking proxy CPU, throttling, retries,
+  middleware and client transfer. High OriginDuration points to the backend or its network.
+- Compare public and in-cluster probes. Save the UTC window, Ray IDs and LB health data
+  for escalation. Use the downstream RKE2 module for persistent changes to chart values.
+
+HTTP bytes at the entrypoint, pod traffic on both sides of the proxy and node interfaces
+measure different transfers. Keep them separate. Counter increases are estimates and
+cannot reconstruct periods before the PodMonitor or during gaps.

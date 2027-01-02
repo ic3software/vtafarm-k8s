@@ -107,6 +107,17 @@ run "default_ha_topology" {
   }
 
   assert {
+    condition = alltrue([for access in [yamldecode(local.chart_values).rke2-traefik.logs.access] :
+      access.enabled && access.format == "json" &&
+      !can(access.filters) && !can(access.filePath) &&
+      access.fields.general.defaultmode == "drop" && !can(access.fields.general.names.RequestPath) &&
+      access.fields.headers.defaultmode == "drop" && access.fields.headers.names == { "Cf-Ray" = "keep", Upgrade = "keep" } &&
+      alltrue([for key in ["StartUTC", "Duration", "OriginDuration", "DownstreamStatus", "OriginStatus", "TLSVersion", "RequestContentSize", "DownstreamContentSize"] : access.fields.general.names[key] == "keep"])
+    ])
+    error_message = "Log all requests to stdout with timings, sizes and only the optional Cf-Ray and Upgrade headers."
+  }
+
+  assert {
     condition     = contains(keys(yamldecode(local.chart_values)), "rke2-coredns")
     error_message = "Default clusters must load the Farm CoreDNS configuration."
   }

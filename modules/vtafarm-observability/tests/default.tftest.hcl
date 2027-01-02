@@ -50,6 +50,16 @@ run "loki_and_alloy_logging_pipeline" {
   }
 
   assert {
+    condition = one(local.chart_values.prometheus.additionalPodMonitors) == {
+      name                = "rke2-traefik"
+      namespaceSelector   = { matchNames = ["kube-system"] }
+      selector            = { matchLabels = { "app.kubernetes.io/name" = "rke2-traefik" } }
+      podMetricsEndpoints = [{ port = "metrics", path = "/metrics" }]
+    }
+    error_message = "Monitor the named metrics port on downstream Traefik pods."
+  }
+
+  assert {
     condition = (
       length(kubernetes_namespace_v1.logging) == 1 &&
       kubernetes_namespace_v1.logging[0].metadata[0].name == "logging" &&
